@@ -90,16 +90,18 @@ BarWidget {
     return strings.t("location.sun").arg(Model.formatMinutes(times.sunrise)).arg(Model.formatMinutes(times.sunset))
   }
 
-  readonly property string duskSummary: {
-    if (root.todayStamp === "") return ""
-    if (!root.location) return strings.t("location.empty")
+  readonly property var duskTimes: {
+    if (!root.location) return null
     var resolved = Model.resolveSteps(Model.duskSteps(), root.location, new Date())
-    if (resolved.length !== 4) return strings.t("location.polar")
+    if (resolved.length !== 4) return null
     var bySpec = {}
     for (let i = 0; i < resolved.length; i++) bySpec[resolved[i].spec] = resolved[i].minutes
-    return strings.t("schedule.dusk.summary")
-      .arg(Model.formatMinutes(bySpec["sunset-60"]))
-      .arg(Model.formatMinutes(bySpec["sunset+60"]))
+    return {
+      sunrise: Model.formatMinutes(bySpec["sunrise"]),
+      warm: Model.formatMinutes(bySpec["sunset-60"]),
+      sunset: Model.formatMinutes(bySpec["sunset"]),
+      settled: Model.formatMinutes(bySpec["sunset+60"])
+    }
   }
 
   function close() { root.popupOpen = false }
@@ -1101,73 +1103,6 @@ BarWidget {
         }
       }
 
-      // Coordinates for sunrise/sunset steps. Both fields commit together.
-      Column {
-        width: parent.width
-        spacing: Style.space(4)
-
-        Row {
-          width: parent.width
-          spacing: Style.space(8)
-
-          Column {
-            width: (scheduleColumn.width - Style.space(8)) / 2
-            spacing: Style.space(2)
-
-            Text {
-              textFormat: Text.PlainText
-              text: strings.t("location.lat")
-              color: Qt.darker(Commons.Color.popups.text, 1.5)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-
-            TextField {
-              id: latField
-              width: parent.width
-              maximumLength: 10
-              selectByMouse: true
-              placeholderText: strings.t("location.lat_placeholder")
-              foreground: Commons.Color.popups.text
-              onEditingFinished: root.handleLocationEdited()
-            }
-          }
-
-          Column {
-            width: (scheduleColumn.width - Style.space(8)) / 2
-            spacing: Style.space(2)
-
-            Text {
-              textFormat: Text.PlainText
-              text: strings.t("location.lon")
-              color: Qt.darker(Commons.Color.popups.text, 1.5)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-
-            TextField {
-              id: lonField
-              width: parent.width
-              maximumLength: 10
-              selectByMouse: true
-              placeholderText: strings.t("location.lon_placeholder")
-              foreground: Commons.Color.popups.text
-              onEditingFinished: root.handleLocationEdited()
-            }
-          }
-        }
-
-        Text {
-          width: parent.width
-          textFormat: Text.PlainText
-          text: root.solarInfo
-          color: Qt.darker(Commons.Color.popups.text, 1.5)
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          wrapMode: Text.WordWrap
-        }
-      }
-
       // Dusk ramp: only peak warmth at sunset + evening dim are choices.
       Column {
         visible: root.schedulePreset === "dusk"
@@ -1262,14 +1197,48 @@ BarWidget {
           }
         }
 
-        Text {
+        // Dusk timeline: daylight → warm start → sunset → settled night.
+        Column {
           width: parent.width
-          textFormat: Text.PlainText
-          text: root.duskSummary
-          color: Qt.darker(Commons.Color.popups.text, 1.5)
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          wrapMode: Text.WordWrap
+          spacing: Style.space(4)
+
+          Rectangle {
+            visible: root.duskTimes !== null
+            width: parent.width
+            height: Style.space(8)
+            radius: height / 2
+            gradient: Gradient {
+              orientation: Gradient.Horizontal
+              GradientStop { position: 0.0; color: Qt.darker(Commons.Color.popups.text, 2.0) }
+              GradientStop { position: 0.80; color: "#ffc37d" }
+              GradientStop { position: 0.90; color: "#ff9a4d" }
+              GradientStop { position: 1.0; color: "#a85622" }
+            }
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            visible: root.duskTimes !== null
+            text: root.duskTimes !== null
+              ? strings.t("schedule.dusk.times").arg(root.duskTimes.sunrise).arg(root.duskTimes.warm).arg(root.duskTimes.sunset).arg(root.duskTimes.settled)
+              : ""
+            color: Qt.darker(Commons.Color.popups.text, 1.5)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
+
+          Text {
+            width: parent.width
+            textFormat: Text.PlainText
+            visible: root.duskTimes === null
+            text: !root.location ? strings.t("location.empty") : strings.t("location.polar")
+            color: Qt.darker(Commons.Color.popups.text, 1.5)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+          }
         }
       }
 
@@ -1296,7 +1265,7 @@ BarWidget {
 
           Item {
             width: parent.width
-            height: Math.max(stepSummary.implicitHeight, removeButton.implicitHeight)
+            height: Math.max(stepTime.implicitHeight, removeButton.implicitHeight)
 
             MouseArea {
               anchors.left: parent.left
@@ -1307,26 +1276,37 @@ BarWidget {
               onClicked: root.selectedStep = stepColumn.index
             }
 
-            Text {
-              id: stepSummary
+            Row {
               anchors.left: parent.left
               anchors.right: removeButton.visible ? removeButton.left : parent.right
               anchors.rightMargin: removeButton.visible ? Style.space(6) : 0
               anchors.verticalCenter: parent.verticalCenter
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: {
-                var when = stepColumn.modelData.time
-                if (Model.isSolarTime(when) && stepColumn.resolvedLabel !== "")
-                  when = when + " (" + stepColumn.resolvedLabel + ")"
-                return strings.t("schedule.step_row")
-                  .arg(when)
-                  .arg(root.temperatureLabel(stepColumn.draftTemperature))
-                  .arg(Math.round(stepColumn.draftDim))
+              spacing: Style.space(8)
+
+              Text {
+                id: stepTime
+                textFormat: Text.PlainText
+                text: {
+                  var when = stepColumn.modelData.time
+                  if (Model.isSolarTime(when) && stepColumn.resolvedLabel !== "")
+                    when = when + " (" + stepColumn.resolvedLabel + ")"
+                  return when
+                }
+                color: stepColumn.expanded ? Commons.Color.accent : Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+                font.bold: true
               }
-              color: stepColumn.expanded ? Commons.Color.accent : Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
+
+              Text {
+                width: Math.max(0, parent.width - stepTime.implicitWidth - Style.space(8))
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: strings.t("schedule.step_values").arg(root.temperatureLabel(stepColumn.draftTemperature)).arg(Math.round(stepColumn.draftDim))
+                color: Qt.darker(Commons.Color.popups.text, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.body
+              }
             }
 
             Button {
@@ -1472,6 +1452,58 @@ BarWidget {
         bordered: true
         foreground: Commons.Color.popups.text
         onClicked: root.addStep()
+      }
+
+      // Coordinates for sunrise/sunset times. Both fields commit together.
+      Column {
+        width: parent.width
+        spacing: Style.space(4)
+
+        Row {
+          width: parent.width
+          spacing: Style.space(6)
+
+          Text {
+            id: locLabel
+            anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
+            text: strings.t("location.label")
+            color: Qt.darker(Commons.Color.popups.text, 1.5)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          TextField {
+            id: latField
+            width: (scheduleColumn.width - locLabel.implicitWidth - Style.space(6) * 2) / 2
+            maximumLength: 10
+            selectByMouse: true
+            placeholderText: strings.t("location.lat_placeholder")
+            foreground: Commons.Color.popups.text
+            onEditingFinished: root.handleLocationEdited()
+          }
+
+          TextField {
+            id: lonField
+            width: (scheduleColumn.width - locLabel.implicitWidth - Style.space(6) * 2) / 2
+            maximumLength: 10
+            selectByMouse: true
+            placeholderText: strings.t("location.lon_placeholder")
+            foreground: Commons.Color.popups.text
+            onEditingFinished: root.handleLocationEdited()
+          }
+        }
+
+        Text {
+          width: parent.width
+          visible: root.schedulePreset === "custom"
+          textFormat: Text.PlainText
+          text: root.solarInfo
+          color: Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
       }
 
       Text {
