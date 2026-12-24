@@ -204,7 +204,20 @@ assert.deepStrictEqual(Model.fadeSample(6500, 100, 2700, 80, 1), { temperature: 
 assert.deepStrictEqual(Model.fadeSample(6500, 100, 2700, 80, 0.5), { temperature: 4600, dim: 90 })
 assert.deepStrictEqual(Model.fadeSample(1000, 0, 2000, 100, -1), { temperature: 1000, dim: 0 })
 assert.deepStrictEqual(Model.duskSteps().map((s) => s.time), ["sunrise", "sunset-60", "sunset", "sunset+60"])
-assert.strictEqual(Model.duskSteps()[2].temperature, 2600)
+assert.deepStrictEqual(Model.duskSteps(), [
+  { time: "sunrise", temperature: 6500, dim: 100 },
+  { time: "sunset-60", temperature: 4600, dim: 100 },
+  { time: "sunset", temperature: 2600, dim: 100 },
+  { time: "sunset+60", temperature: 2600, dim: 80 }
+])
+assert.deepStrictEqual(Model.duskSteps(3200, 65), [
+  { time: "sunrise", temperature: 6500, dim: 100 },
+  { time: "sunset-60", temperature: 4900, dim: 100 },
+  { time: "sunset", temperature: 3200, dim: 100 },
+  { time: "sunset+60", temperature: 3200, dim: 65 }
+])
+assert.strictEqual(Model.duskSteps(9000, 5)[2].temperature, 5900)
+assert.strictEqual(Model.duskSteps(9000, 5)[3].dim, 50)
 // dusk preset fixes the four solar times while keeping stored values for them
 const duskParsed = Model.parseSchedule(JSON.stringify({
   preset: "dusk",
@@ -217,7 +230,7 @@ const duskParsed = Model.parseSchedule(JSON.stringify({
 assert.strictEqual(duskParsed.preset, "dusk")
 assert.strictEqual(duskParsed.fadeMinutes, 35)
 assert.deepStrictEqual(duskParsed.steps.map((s) => s.time), ["sunrise", "sunset-60", "sunset", "sunset+60"])
-assert.strictEqual(duskParsed.steps[1].temperature, 4300)
+assert.strictEqual(duskParsed.steps[1].temperature, 4600)
 assert.strictEqual(duskParsed.steps[2].temperature, 2400)
 assert.strictEqual(duskParsed.steps[2].dim, 90)
 // preset and fade round-trip through serialize/parse

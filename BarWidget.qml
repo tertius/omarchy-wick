@@ -30,6 +30,9 @@ BarWidget {
   property bool schedulePage: false
   property string schedulePreset: "custom"
   property int fadeMinutes: 20
+  property int selectedStep: 0
+  property real duskPeakDraft: 2600
+  property real duskDimDraft: 80
   property bool fading: false
   property real fadeStartMs: 0
   property int fadeDurationMs: 1
@@ -87,6 +90,18 @@ BarWidget {
     return strings.t("location.sun").arg(Model.formatMinutes(times.sunrise)).arg(Model.formatMinutes(times.sunset))
   }
 
+  readonly property string duskSummary: {
+    if (root.todayStamp === "") return ""
+    if (!root.location) return strings.t("location.empty")
+    var resolved = Model.resolveSteps(Model.duskSteps(), root.location, new Date())
+    if (resolved.length !== 4) return strings.t("location.polar")
+    var bySpec = {}
+    for (let i = 0; i < resolved.length; i++) bySpec[resolved[i].spec] = resolved[i].minutes
+    return strings.t("schedule.dusk.summary")
+      .arg(Model.formatMinutes(bySpec["sunset-60"]))
+      .arg(Model.formatMinutes(bySpec["sunset+60"]))
+  }
+
   function close() { root.popupOpen = false }
 
   function clamp(value, min, max) {
@@ -100,11 +115,22 @@ BarWidget {
   }
 
   function stepName(time) {
-    if (time === "sunrise") return strings.t("schedule.step_name.sunrise")
-    if (time === "sunset-60") return strings.t("schedule.step_name.sunset_before")
-    if (time === "sunset") return strings.t("schedule.step_name.sunset")
-    if (time === "sunset+60") return strings.t("schedule.step_name.sunset_after")
     return String(time)
+  }
+
+  function duskValue(time, field, fallback) {
+    for (let i = 0; i < root.steps.length; i++) {
+      if (root.steps[i].time === time) {
+        const value = root.steps[i][field]
+        return value === undefined || value === null ? fallback : value
+      }
+    }
+    return fallback
+  }
+
+  function syncDuskDrafts() {
+    root.duskPeakDraft = root.duskValue("sunset", "temperature", Model.DUSK_DEFAULT_PEAK)
+    root.duskDimDraft = root.duskValue("sunset+60", "dim", Model.DUSK_DEFAULT_DIM)
   }
 
   // ---- hyprsunset state --------------------------------------------------
@@ -213,6 +239,8 @@ BarWidget {
     root.location = parsed.location
     root.schedulePreset = parsed.preset === "dusk" ? "dusk" : "custom"
     root.fadeMinutes = parsed.fadeMinutes
+    root.selectedStep = 0
+    root.syncDuskDrafts()
     root.confIdle = Model.isIdleConf(confText)
     root.todayStamp = new Date().toDateString()
     root.scheduleLoaded = true
@@ -399,7 +427,9 @@ BarWidget {
     if (next === root.schedulePreset) return
     root.cancelFade()
     root.schedulePreset = next
+    root.selectedStep = 0
     if (next === "dusk") root.steps = Model.duskSteps()
+    root.syncDuskDrafts()
     root.saveSchedule()
     if (next === "dusk" && root.scheduleEnabled && !root.migrating) {
       root.scheduleStartupPending = false
@@ -410,6 +440,33 @@ BarWidget {
   function commitFadeMinutes(value) {
     root.fadeMinutes = Model.clampFade(value)
     root.saveSchedule()
+  }
+
+  function applyIfActiveIn(times) {
+    if (!root.scheduleEnabled || !root.scheduleLoaded || !root.loaded || root.migrating) return
+    var active = Model.activeStep(root.steps, root.location, new Date())
+    if (active && times.indexOf(active.spec) >= 0) {
+      root.scheduleStartupPending = false
+      root.applyDueStep()
+    }
+  }
+
+  // Dusk ramp only exposes two choices: peak warmth at sunset and the evening
+  // dim; the start temperature is halfway between Off and the peak.
+  function commitDuskPeak(value) {
+    var peak = Math.round(root.clamp(Number(value) || Model.DUSK_DEFAULT_PEAK, 1500, 5000))
+    root.duskPeakDraft = peak
+    root.steps = Model.duskSteps(peak, root.duskDimDraft)
+    root.saveSchedule()
+    root.applyIfActiveIn(["sunset-60", "sunset", "sunset+60"])
+  }
+
+  function commitDuskDim(value) {
+    var dim = Math.round(Model.clampGamma(value))
+    root.duskDimDraft = dim
+    root.steps = Model.duskSteps(root.duskPeakDraft, dim)
+    root.saveSchedule()
+    root.applyIfActiveIn(["sunset+60"])
   }
 
   // Editing the step that is active right now updates the screen immediately;
@@ -432,6 +489,9 @@ BarWidget {
       next.push({ time: root.steps[i].time, temperature: root.steps[i].temperature, dim: root.steps[i].dim === undefined ? 100 : root.steps[i].dim })
     next[index].time = time
     root.steps = Model.sortSteps(next, root.location, new Date())
+    root.selectedStep = 0
+    for (let i = 0; i < root.steps.length; i++)
+      if (root.steps[i].time === time) { root.selectedStep = i; break }
     root.saveSchedule()
     return true
   }
@@ -463,8 +523,11 @@ BarWidget {
     var next = []
     for (let i = 0; i < root.steps.length; i++)
       next.push({ time: root.steps[i].time, temperature: root.steps[i].temperature, dim: root.steps[i].dim === undefined ? 100 : root.steps[i].dim })
-    next.push({ time: Model.nextStepTime(root.steps, root.location, new Date()), temperature: 3000, dim: 100 })
+    var addedTime = Model.nextStepTime(root.steps, root.location, new Date())
+    next.push({ time: addedTime, temperature: 3000, dim: 100 })
     root.steps = Model.sortSteps(next, root.location, new Date())
+    for (let i = 0; i < root.steps.length; i++)
+      if (root.steps[i].time === addedTime) { root.selectedStep = i; break }
     root.saveSchedule()
   }
 
@@ -475,6 +538,7 @@ BarWidget {
     for (let i = 0; i < root.steps.length; i++)
       if (i !== index) next.push({ time: root.steps[i].time, temperature: root.steps[i].temperature, dim: root.steps[i].dim === undefined ? 100 : root.steps[i].dim })
     root.steps = next
+    if (root.selectedStep >= next.length) root.selectedStep = Math.max(0, next.length - 1)
     root.saveSchedule()
   }
 
@@ -1104,118 +1168,81 @@ BarWidget {
         }
       }
 
-      Repeater {
-        model: root.steps
+      // Dusk ramp: only peak warmth at sunset + evening dim are choices.
+      Column {
+        visible: root.schedulePreset === "dusk"
+        width: parent.width
+        spacing: Style.space(8)
 
-        delegate: Column {
-          id: stepColumn
-          required property var modelData
-          required property int index
-          width: scheduleColumn.width
+        Column {
+          width: parent.width
           spacing: Style.space(2)
 
-          property real draftTemperature: modelData.temperature
-          property real draftDim: Model.clampGamma(modelData.dim === undefined || modelData.dim === null ? 100 : modelData.dim)
-
-          readonly property string resolvedLabel: {
-            if (root.todayStamp === "") return ""
-            var minutes = Model.resolveStepMinutes(stepColumn.modelData, root.location, new Date())
-            return minutes === null ? "" : Model.formatMinutes(minutes)
-          }
-
           Item {
             width: parent.width
-            height: timeField.implicitHeight
+            height: Math.max(warmthCaption.implicitHeight, warmthValue.implicitHeight)
 
             Text {
-              id: stepLabel
-              anchors.left: parent.left
-              anchors.right: root.schedulePreset === "custom" ? timeField.left : parent.right
-              anchors.rightMargin: root.schedulePreset === "custom" ? Style.space(8) : 0
-              anchors.verticalCenter: parent.verticalCenter
-              elide: Text.ElideRight
-              textFormat: Text.PlainText
-              text: {
-                const resolved = stepColumn.resolvedLabel
-                const temp = root.temperatureLabel(stepColumn.draftTemperature)
-                if (root.schedulePreset !== "custom") {
-                  const name = root.stepName(stepColumn.modelData.time)
-                  return resolved !== ""
-                    ? strings.t("schedule.named_step_resolved").arg(name).arg(temp).arg(resolved)
-                    : strings.t("schedule.named_step").arg(name).arg(temp)
-                }
-                return Model.isSolarTime(stepColumn.modelData.time) && resolved !== ""
-                  ? strings.t("schedule.step_temp_resolved").arg(stepColumn.index + 1).arg(temp).arg(resolved)
-                  : strings.t("schedule.step_temp").arg(stepColumn.index + 1).arg(temp)
-              }
-              color: Commons.Color.popups.text
-              font.family: Style.font.family
-              font.pixelSize: Style.font.body
-            }
-
-            Button {
-              id: removeButton
-              visible: root.schedulePreset === "custom" && root.steps.length > 2
-              anchors.right: parent.right
-              anchors.verticalCenter: parent.verticalCenter
-              text: "✕"
-              tooltipText: strings.t("schedule.remove")
-              bordered: true
-              foreground: Commons.Color.popups.text
-              onClicked: root.removeStep(stepColumn.index)
-            }
-
-            TextField {
-              id: timeField
-              visible: root.schedulePreset === "custom"
-              anchors.right: removeButton.visible ? removeButton.left : parent.right
-              anchors.rightMargin: removeButton.visible ? Style.space(6) : 0
-              anchors.verticalCenter: parent.verticalCenter
-              width: Style.space(88)
-              text: stepColumn.modelData.time
-              maximumLength: 10
-              selectByMouse: true
-              placeholderText: strings.t("schedule.time_placeholder")
-              horizontalAlignment: TextInput.AlignHCenter
-              foreground: Commons.Color.popups.text
-              onEditingFinished: {
-                if (!root.commitStepTime(stepColumn.index, text)) text = stepColumn.modelData.time
-              }
-            }
-          }
-
-          PanelSlider {
-            bar: root.bar
-            width: parent.width
-            minimum: root.minTemperature
-            maximum: root.maxTemperature
-            step: 100
-            integer: true
-            value: stepColumn.draftTemperature
-            onMoved: function(value) { stepColumn.draftTemperature = Math.round(value) }
-            onReleased: function(value) { root.commitStepTemperature(stepColumn.index, Math.round(value)) }
-          }
-
-          Item {
-            width: parent.width
-            height: dimCaption.implicitHeight + Style.space(2)
-
-            Text {
-              id: dimCaption
+              id: warmthCaption
               anchors.left: parent.left
               anchors.bottom: parent.bottom
               textFormat: Text.PlainText
-              text: strings.t("dim.label")
+              text: strings.t("schedule.dusk.warmth")
               color: Qt.darker(Commons.Color.popups.text, 1.5)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
             }
 
             Text {
+              id: warmthValue
+              anchors.right: parent.right
+              anchors.baseline: warmthCaption.baseline
+              textFormat: Text.PlainText
+              text: root.temperatureLabel(root.duskPeakDraft)
+              color: Qt.darker(Commons.Color.popups.text, 1.5)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+          }
+
+          PanelSlider {
+            bar: root.bar
+            width: parent.width
+            minimum: 1500
+            maximum: 5000
+            step: 100
+            integer: true
+            value: root.duskPeakDraft
+            onMoved: function(value) { root.duskPeakDraft = Math.round(value) }
+            onReleased: function(value) { root.commitDuskPeak(Math.round(value)) }
+          }
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(2)
+
+          Item {
+            width: parent.width
+            height: Math.max(dimCaption.implicitHeight, eveningDimValue.implicitHeight)
+
+            Text {
+              id: dimCaption
+              anchors.left: parent.left
+              anchors.bottom: parent.bottom
+              textFormat: Text.PlainText
+              text: strings.t("schedule.dusk.dim")
+              color: Qt.darker(Commons.Color.popups.text, 1.5)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+
+            Text {
+              id: eveningDimValue
               anchors.right: parent.right
               anchors.baseline: dimCaption.baseline
               textFormat: Text.PlainText
-              text: strings.t("dim.value").arg(Math.round(stepColumn.draftDim))
+              text: strings.t("dim.value").arg(Math.round(root.duskDimDraft))
               color: Qt.darker(Commons.Color.popups.text, 1.5)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
@@ -1229,9 +1256,212 @@ BarWidget {
             maximum: root.maxDim
             step: 1
             integer: true
-            value: stepColumn.draftDim
-            onMoved: function(value) { stepColumn.draftDim = Math.round(value) }
-            onReleased: function(value) { root.commitStepDim(stepColumn.index, Math.round(value)) }
+            value: root.duskDimDraft
+            onMoved: function(value) { root.duskDimDraft = Math.round(value) }
+            onReleased: function(value) { root.commitDuskDim(Math.round(value)) }
+          }
+        }
+
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.duskSummary
+          color: Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+      }
+
+      // Custom steps: compact rows; the selected row expands its editor.
+      Repeater {
+        model: root.schedulePreset === "custom" ? root.steps : []
+
+        delegate: Column {
+          id: stepColumn
+          required property var modelData
+          required property int index
+          width: scheduleColumn.width
+          spacing: Style.space(2)
+
+          property bool expanded: root.schedulePreset === "custom" && root.selectedStep === stepColumn.index
+          property real draftTemperature: modelData.temperature
+          property real draftDim: Model.clampGamma(modelData.dim === undefined || modelData.dim === null ? 100 : modelData.dim)
+
+          readonly property string resolvedLabel: {
+            if (root.todayStamp === "") return ""
+            var minutes = Model.resolveStepMinutes(stepColumn.modelData, root.location, new Date())
+            return minutes === null ? "" : Model.formatMinutes(minutes)
+          }
+
+          Item {
+            width: parent.width
+            height: Math.max(stepSummary.implicitHeight, removeButton.implicitHeight)
+
+            MouseArea {
+              anchors.left: parent.left
+              anchors.right: removeButton.visible ? removeButton.left : parent.right
+              anchors.top: parent.top
+              anchors.bottom: parent.bottom
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.selectedStep = stepColumn.index
+            }
+
+            Text {
+              id: stepSummary
+              anchors.left: parent.left
+              anchors.right: removeButton.visible ? removeButton.left : parent.right
+              anchors.rightMargin: removeButton.visible ? Style.space(6) : 0
+              anchors.verticalCenter: parent.verticalCenter
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              text: {
+                var time = stepColumn.modelData.time
+                if (Model.isSolarTime(time) && stepColumn.resolvedLabel !== "")
+                  time = time + " (" + stepColumn.resolvedLabel + ")"
+                return strings.t("schedule.step_row")
+                  .arg(stepColumn.index + 1)
+                  .arg(time)
+                  .arg(root.temperatureLabel(stepColumn.draftTemperature))
+                  .arg(Math.round(stepColumn.draftDim))
+              }
+              color: stepColumn.expanded ? Commons.Color.accent : Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.body
+            }
+
+            Button {
+              id: removeButton
+              visible: root.steps.length > 2
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              text: "✕"
+              tooltipText: strings.t("schedule.remove")
+              bordered: true
+              foreground: Commons.Color.popups.text
+              onClicked: root.removeStep(stepColumn.index)
+            }
+          }
+
+          Column {
+            visible: stepColumn.expanded
+            width: parent.width
+            spacing: Style.space(4)
+
+            Row {
+              spacing: Style.space(6)
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: strings.t("schedule.time_label")
+                color: Qt.darker(Commons.Color.popups.text, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              TextField {
+                id: timeField
+                width: Style.space(88)
+                text: stepColumn.modelData.time
+                maximumLength: 10
+                selectByMouse: true
+                placeholderText: strings.t("schedule.time_placeholder")
+                horizontalAlignment: TextInput.AlignHCenter
+                foreground: Commons.Color.popups.text
+                onEditingFinished: {
+                  if (!root.commitStepTime(stepColumn.index, text)) text = stepColumn.modelData.time
+                }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(2)
+
+              Item {
+                width: parent.width
+                height: Math.max(stepTempCaption.implicitHeight, stepTempValue.implicitHeight)
+
+                Text {
+                  id: stepTempCaption
+                  anchors.left: parent.left
+                  anchors.bottom: parent.bottom
+                  textFormat: Text.PlainText
+                  text: strings.t("temp.label")
+                  color: Qt.darker(Commons.Color.popups.text, 1.5)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                Text {
+                  id: stepTempValue
+                  anchors.right: parent.right
+                  anchors.baseline: stepTempCaption.baseline
+                  textFormat: Text.PlainText
+                  text: root.temperatureLabel(stepColumn.draftTemperature)
+                  color: Qt.darker(Commons.Color.popups.text, 1.5)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              PanelSlider {
+                bar: root.bar
+                width: parent.width
+                minimum: root.minTemperature
+                maximum: root.maxTemperature
+                step: 100
+                integer: true
+                value: stepColumn.draftTemperature
+                onMoved: function(value) { stepColumn.draftTemperature = Math.round(value) }
+                onReleased: function(value) { root.commitStepTemperature(stepColumn.index, Math.round(value)) }
+              }
+            }
+
+            Column {
+              width: parent.width
+              spacing: Style.space(2)
+
+              Item {
+                width: parent.width
+                height: Math.max(stepDimCaption.implicitHeight, stepDimValue.implicitHeight)
+
+                Text {
+                  id: stepDimCaption
+                  anchors.left: parent.left
+                  anchors.bottom: parent.bottom
+                  textFormat: Text.PlainText
+                  text: strings.t("dim.label")
+                  color: Qt.darker(Commons.Color.popups.text, 1.5)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                Text {
+                  id: stepDimValue
+                  anchors.right: parent.right
+                  anchors.baseline: stepDimCaption.baseline
+                  textFormat: Text.PlainText
+                  text: strings.t("dim.value").arg(Math.round(stepColumn.draftDim))
+                  color: Qt.darker(Commons.Color.popups.text, 1.5)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              PanelSlider {
+                bar: root.bar
+                width: parent.width
+                minimum: root.minDim
+                maximum: root.maxDim
+                step: 1
+                integer: true
+                value: stepColumn.draftDim
+                onMoved: function(value) { stepColumn.draftDim = Math.round(value) }
+                onReleased: function(value) { root.commitStepDim(stepColumn.index, Math.round(value)) }
+              }
+            }
           }
         }
       }
@@ -1247,10 +1477,9 @@ BarWidget {
 
       Text {
         width: parent.width
+        visible: root.schedulePreset === "custom" || !root.scheduleEnabled
         textFormat: Text.PlainText
-        text: !root.scheduleEnabled
-          ? strings.t("schedule.disabled_hint")
-          : root.schedulePreset === "custom" ? strings.t("schedule.hint") : strings.t("schedule.dusk_hint")
+        text: root.scheduleEnabled ? strings.t("schedule.hint") : strings.t("schedule.disabled_hint")
         color: Qt.darker(Commons.Color.popups.text, 1.5)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
