@@ -1316,12 +1316,11 @@ BarWidget {
               elide: Text.ElideRight
               textFormat: Text.PlainText
               text: {
-                var time = stepColumn.modelData.time
-                if (Model.isSolarTime(time) && stepColumn.resolvedLabel !== "")
-                  time = time + " (" + stepColumn.resolvedLabel + ")"
+                var when = stepColumn.modelData.time
+                if (Model.isSolarTime(when) && stepColumn.resolvedLabel !== "")
+                  when = when + " (" + stepColumn.resolvedLabel + ")"
                 return strings.t("schedule.step_row")
-                  .arg(stepColumn.index + 1)
-                  .arg(time)
+                  .arg(when)
                   .arg(root.temperatureLabel(stepColumn.draftTemperature))
                   .arg(Math.round(stepColumn.draftDim))
               }

@@ -46,7 +46,7 @@
   "location.empty": "Set coordinates to use sunrise and sunset steps.",
   "location.polar": "No sunrise or sunset at this latitude today.",
   "schedule.time_label": "Time",
-  "schedule.step_row": "Step %1 · %2 · %3 · dim %4%",
+  "schedule.step_row": "%1 · %2 · dim %3%",
   "schedule.dusk.warmth": "Sunset warmth",
   "schedule.dusk.dim": "Evening dim",
   "schedule.dusk.summary": "Warm from %1 · settled %2"
