@@ -428,24 +428,52 @@ function scheduleWriteScript(json) {
 }
 
 // Shell script that takes over hyprsunset's profile scheduler and writes the
-// enabled schedule JSON only after that succeeds. It backs up the current
-// custom hyprsunset.conf (verified byte-for-byte) before replacing it
-// atomically, skips the backup when the file is already Wick's inert profile,
-// and restores the backup and exits non-zero when hyprsunset cannot be
-// started. Pure so the safety properties are unit-tested.
+// enabled schedule JSON only after that succeeds. It snapshots the config this
+// attempt started with, keeps a verified recovery copy of a custom config,
+// replaces the config atomically, and on any failure (backup, replace,
+// hyprsunset start, or the schedule write) restores exactly that snapshot — or
+// removes the file when there was no config — never an older backup. Pure so
+// the safety properties can be unit-tested by executing it.
 function migrationScript(idleConf, json) {
   var lines = [
-    "set -eu",
+    "set -euE",
     "conf=\"$HOME/.config/hypr/hyprsunset.conf\"",
     "dir=\"$HOME/.config/omarchy/wick\"",
     "bak=\"$dir/hyprsunset.conf.bak\"",
+    "snap=\"$dir/.hyprsunset.conf.this-attempt\"",
+    "had_conf=0",
+    "replaced=0",
+    "rollback() {",
+    "  rc=$?",
+    "  trap - ERR",
+    "  set +e",
+    "  if [ \"$replaced\" = 1 ]; then",
+    "    if [ \"$had_conf\" = 1 ]; then",
+    "      restoreTmp=$(mktemp \"$HOME/.config/hypr/.wick-restore.XXXXXX\")",
+    "      if [ -n \"$restoreTmp\" ] && cp -p \"$snap\" \"$restoreTmp\"; then mv -f \"$restoreTmp\" \"$conf\"; else rm -f \"$restoreTmp\"; fi",
+    "    else",
+    "      rm -f \"$conf\"",
+    "    fi",
+    "  fi",
+    "  rm -f \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\" \"$dir\"/.schedule.json.* \"$HOME/.config/hypr\"/.wick-hyprsunset.* 2>/dev/null",
+    "  exit \"$rc\"",
+    "}",
+    "trap rollback ERR",
     "mkdir -p \"$dir\" \"$HOME/.config/hypr\"",
     "chmod 700 \"$dir\" 2>/dev/null || true",
-    // Back up the current custom configuration unless it is already the inert
-    // profile Wick wrote (a retry must not overwrite the user's backup).
-    "if [ -f \"$conf\" ] && ! grep -q 'Managed by the Omarchy shell plugin io.github.tertius.wick.' \"$conf\"; then",
-    "  cp -p \"$conf\" \"$dir/.hyprsunset.conf.bak.tmp\"",
-    "  cmp -s \"$conf\" \"$dir/.hyprsunset.conf.bak.tmp\"",
+    "rm -f \"$snap\"",
+    // Record whether this attempt starts with a config and snapshot it
+    // (the dir is private; cp -p keeps the original mode for the restore).
+    "if [ -f \"$conf\" ]; then",
+    "  cp -p \"$conf\" \"$snap\"",
+    "  cmp -s \"$conf\" \"$snap\"",
+    "  had_conf=1",
+    "fi",
+    // Recovery copy of a custom config (skip when it is already the inert
+    // profile Wick wrote, so a retry never overwrites the user's backup).
+    "if [ \"$had_conf\" = 1 ] && ! grep -q 'Managed by the Omarchy shell plugin io.github.tertius.wick.' \"$conf\"; then",
+    "  cp -p \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\"",
+    "  cmp -s \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\"",
     "  chmod 600 \"$dir/.hyprsunset.conf.bak.tmp\"",
     "  mv -f \"$dir/.hyprsunset.conf.bak.tmp\" \"$bak\"",
     "fi",
@@ -454,6 +482,7 @@ function migrationScript(idleConf, json) {
     String(idleConf).replace(/\n$/, ""),
     "OMARCHY_WICK_CONF",
     "mv -f \"$confTmp\" \"$conf\"",
+    "replaced=1",
     // Wait for the old hyprsunset to exit before starting the new one:
     // launching while it still holds its socket makes the new instance exit
     // at once (omarchy restart hyprsunset has this race too). Launch once and
@@ -464,12 +493,12 @@ function migrationScript(idleConf, json) {
     "setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &",
     "for _ in {1..80}; do omarchy-runs-hyprsunset && hyprctl hyprsunset temperature >/dev/null 2>&1 && break; sleep 0.1; done",
     "if ! omarchy-runs-hyprsunset; then setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 2; fi",
-    "if ! omarchy-runs-hyprsunset || ! hyprctl hyprsunset temperature >/dev/null 2>&1; then",
-    "  if [ -f \"$bak\" ]; then restoreTmp=$(mktemp \"$HOME/.config/hypr/.wick-restore.XXXXXX\") && cp -p \"$bak\" \"$restoreTmp\" && mv -f \"$restoreTmp\" \"$conf\"; fi",
-    "  exit 1",
-    "fi"
+    "omarchy-runs-hyprsunset",
+    "hyprctl hyprsunset temperature >/dev/null 2>&1"
   ]
-  return lines.join("\n") + "\n" + scheduleWriteLines(json).join("\n")
+  // The schedule write below is under the same ERR trap: if it fails after the
+  // config was replaced, rollback restores this attempt's starting config.
+  return lines.join("\n") + "\n" + scheduleWriteLines(json).join("\n") + "\ntrap - ERR\nrm -f \"$snap\"\n"
 }
 
 if (typeof module !== "undefined") {

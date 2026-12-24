@@ -98,10 +98,12 @@ Storage:
   then replaced atomically. If the file is edited or replaced later, Wick
   never swaps it at startup — the schedule starts off and waits for you to
   enable it again, which backs up the new file first. If any step fails
-  (backup, replace, or restarting `hyprsunset`), the original config is
-  restored from the backup when possible, the schedule stays off, and that is
-  saved as off. Until you enable the schedule, `hyprsunset.conf` is untouched;
-  its profiles seed the step list if `schedule.json` is absent.
+  (snapshot, backup, replace, restarting `hyprsunset`, or writing the schedule
+  afterwards), the config this attempt started with is restored — or the file
+  is removed when there was no config, never an older backup — the schedule
+  stays off, and that is saved as off. Until you enable the schedule,
+  `hyprsunset.conf` is untouched; its profiles seed the step list if
+  `schedule.json` is absent.
 - The built-in `omarchy toggle nightlight`, presets, sliders, and right-click
   keep working; manual changes hold until the next scheduled step.
 

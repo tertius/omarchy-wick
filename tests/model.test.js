@@ -209,18 +209,24 @@ assert.ok(writeScript.startsWith("set -eu\n"))
 assert.ok(writeScript.includes("chmod 700"))
 assert.ok(writeScript.includes("chmod 600 \"$schedTmp\""))
 assert.ok(writeScript.includes("mv -f \"$schedTmp\""))
-assert.ok(takeOver.startsWith("set -eu\n"))
-assert.ok(takeOver.includes("cmp -s \"$conf\" \"$dir/.hyprsunset.conf.bak.tmp\""))
+assert.ok(takeOver.startsWith("set -euE\n"))
+assert.ok(takeOver.includes("trap rollback ERR"))
+assert.ok(takeOver.includes("snap=\"$dir/.hyprsunset.conf.this-attempt\""))
+assert.ok(takeOver.includes("cmp -s \"$conf\" \"$snap\""))
+assert.ok(takeOver.includes("cmp -s \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\""))
 assert.ok(takeOver.includes("mv -f \"$dir/.hyprsunset.conf.bak.tmp\" \"$bak\""))
 assert.ok(takeOver.includes("Managed by the Omarchy shell plugin io.github.tertius.wick."))
 assert.ok(takeOver.includes("mv -f \"$confTmp\" \"$conf\""))
-assert.ok(takeOver.indexOf("cmp -s") < takeOver.indexOf("mv -f \"$confTmp\""), "backup before replace")
+assert.ok(takeOver.includes("cp -p \"$snap\" \"$restoreTmp\""))
+assert.ok(takeOver.includes("rm -f \"$conf\""))
+assert.ok(takeOver.indexOf("cmp -s \"$conf\" \"$snap\"") < takeOver.indexOf("mv -f \"$confTmp\""), "snapshot before replace")
+assert.ok(takeOver.indexOf("cmp -s \"$snap\"") < takeOver.indexOf("mv -f \"$confTmp\""), "backup before replace")
 assert.ok(takeOver.indexOf("mv -f \"$confTmp\"") < takeOver.indexOf("OMARCHY_WICK_JSON"), "conf before JSON")
-assert.ok(takeOver.indexOf("exit 1") < takeOver.indexOf("OMARCHY_WICK_JSON"), "JSON only after success check")
-assert.ok(takeOver.includes("cp -p \"$bak\" \"$restoreTmp\""))
+assert.ok(takeOver.lastIndexOf("hyprctl hyprsunset temperature >/dev/null 2>&1") < takeOver.indexOf("OMARCHY_WICK_JSON"), "JSON only after success check")
+assert.ok(takeOver.lastIndexOf("trap - ERR") > takeOver.indexOf("OMARCHY_WICK_JSON"), "trap disarmed after JSON")
 
 // run the real scripts against a sandbox HOME with fake hyprsunset commands
-function sandbox(hyprsunsetOk, hyprctlOk) {
+function sandbox(hyprsunsetOk, hyprctlOk, extraFakes) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wick-test-"))
   const home = path.join(root, "home")
   const bin = path.join(root, "bin")
@@ -238,6 +244,7 @@ function sandbox(hyprsunsetOk, hyprctlOk) {
   fake("uwsm-app", "exit 0")
   fake("setsid", "\"$@\"")
   fake("sleep", "exit 0")
+  if (extraFakes) for (const name of Object.keys(extraFakes)) fake(name, extraFakes[name])
   return {
     home,
     conf: path.join(home, ".config/hypr/hyprsunset.conf"),
@@ -310,6 +317,66 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
   assert.strictEqual(res.status, 0, res.stderr)
   assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "OLD-BACKUP\n")
   assert.strictEqual(fs.readFileSync(t.conf, "utf8"), idleConf)
+  t.cleanup()
+}
+
+// rollback restores this attempt's snapshot, never an older backup
+{
+  const t = sandbox(false, false)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(t.conf, "CURRENT-CONFIG\n")
+  fs.writeFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "OLDER-BACKUP\n")
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), "CURRENT-CONFIG\n")
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "CURRENT-CONFIG\n")
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), ["hyprsunset.conf.bak"])
+  t.cleanup()
+}
+
+// no config at the start: rollback removes the file instead of reviving an old backup
+{
+  const t = sandbox(false, false)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "OLD-BACKUP\n")
+  assert.ok(!fs.existsSync(t.conf))
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(!fs.existsSync(t.conf), "conf must not exist after rollback")
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "OLD-BACKUP\n")
+  assert.deepStrictEqual(fs.readdirSync(t.dir), ["hyprsunset.conf.bak"])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), [])
+  t.cleanup()
+}
+
+// config was already Wick's idle one: rollback restores that snapshot, not the old backup
+{
+  const t = sandbox(false, false)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(t.conf, idleConf)
+  fs.writeFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "OLD-BACKUP\n")
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), idleConf)
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "OLD-BACKUP\n")
+  t.cleanup()
+}
+
+// schedule write failing after the replace rolls the config back to this attempt's state
+{
+  const t = sandbox(true, true, {
+    mv: "for a in \"$@\"; do [ \"${a##*/}\" = \"schedule.json\" ] && exit 1; done\nexec /usr/bin/mv \"$@\""
+  })
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(t.conf, originalConf)
+  fs.writeFileSync(path.join(t.dir, "schedule.json"), "{}\n")
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "schedule.json"), "utf8"), "{}\n")
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), originalConf)
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), ["hyprsunset.conf.bak", "schedule.json"])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
   t.cleanup()
 }
 
