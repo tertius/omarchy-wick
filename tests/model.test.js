@@ -206,11 +206,24 @@ const takeOver = Model.migrationScript(idleConf, schedJson)
 
 // structure: backup verified before atomic replace, JSON only after success
 assert.ok(writeScript.startsWith("set -eu\n"))
-assert.ok(writeScript.includes("chmod 700"))
+assert.ok(writeScript.includes("umask 077"))
+assert.ok(!writeScript.includes("|| true"))
+assert.ok(writeScript.includes("if [ -L \"$HOME/.config/omarchy/wick\" ]"))
+assert.ok(writeScript.includes("if [ -L \"$sched\" ]"))
+assert.ok(writeScript.includes("chmod 700 \"$HOME/.config/omarchy/wick\""))
 assert.ok(writeScript.includes("chmod 600 \"$schedTmp\""))
 assert.ok(writeScript.includes("mv -f \"$schedTmp\""))
 assert.ok(takeOver.startsWith("set -euE\n"))
+assert.ok(takeOver.includes("umask 077"))
 assert.ok(takeOver.includes("trap rollback ERR"))
+assert.ok(takeOver.includes("if [ -L \"$dir\" ]"))
+assert.strictEqual((takeOver.match(/setsid uwsm-app -- hyprsunset >\/dev\/null 2>&1 8>&- &/g) || []).length, 2)
+assert.ok(!takeOver.includes("setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &"))
+assert.ok(takeOver.includes("changed during take-over"))
+assert.ok(takeOver.includes("became a symlink"))
+assert.ok(takeOver.includes("keep_snap=1"))
+assert.ok(takeOver.endsWith("trap - ERR\nrm -f \"$snap\" 2>/dev/null || true\n"))
+assert.strictEqual((takeOver.match(/cmp -s \"\$conf\" \"\$snap\"/g) || []).length, 2)
 assert.ok(takeOver.includes("exec 8>\"$lock\""))
 assert.ok(takeOver.includes("flock -w 5 8"))
 assert.ok(takeOver.includes("if [ -L \"$conf\" ]"))
@@ -224,7 +237,8 @@ assert.ok(takeOver.includes("mv -f \"$confTmp\" \"$conf\""))
 assert.ok(takeOver.includes("cp -p \"$snap\" \"$restoreTmp\""))
 assert.ok(takeOver.includes("rm -f \"$conf\""))
 assert.ok(!takeOver.includes(".schedule.json.*") && !takeOver.includes(".wick-hyprsunset.*"), "no glob cleanup")
-assert.ok(takeOver.indexOf("if [ -L \"$conf\" ]") < takeOver.indexOf("flock -w 5 8"), "symlink check before lock/work")
+assert.ok(takeOver.indexOf("if [ -L \"$dir\" ]") < takeOver.indexOf("flock -w 5 8"), "dir symlink check before lock")
+assert.ok(takeOver.indexOf("flock -w 5 8") < takeOver.indexOf("if [ -L \"$conf\" ]"), "conf symlink check after lock")
 assert.ok(takeOver.indexOf("cmp -s \"$conf\" \"$snap\"") < takeOver.indexOf("mv -f \"$confTmp\""), "snapshot before replace")
 assert.ok(takeOver.indexOf("cmp -s \"$snap\"") < takeOver.indexOf("mv -f \"$confTmp\""), "backup before replace")
 assert.ok(takeOver.indexOf("mv -f \"$confTmp\"") < takeOver.indexOf("OMARCHY_WICK_JSON"), "conf before JSON")
@@ -400,7 +414,7 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
   assert.strictEqual(fs.readFileSync(target, "utf8"), "DOTFILE-CONFIG\n")
   assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
   assert.ok(!fs.existsSync(path.join(t.dir, "hyprsunset.conf.bak")))
-  assert.deepStrictEqual(fs.readdirSync(t.dir), [])
+  assert.deepStrictEqual(fs.readdirSync(t.dir), [".migration.lock"])
   assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
   t.cleanup()
 }
@@ -456,6 +470,131 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
   assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
   assert.ok(!fs.existsSync(path.join(t.dir, "hyprsunset.conf.bak")))
   assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock"])
+  t.cleanup()
+}
+
+// lock descriptor is closed for launched hyprsunset children (both launches)
+{
+  const t = sandbox(false, false, {
+    "uwsm-app": "if [ -e /proc/self/fd/8 ]; then echo leak >> \"$HOME/uwsm-fd8.log\"; else echo clean >> \"$HOME/uwsm-fd8.log\"; fi"
+  })
+  fs.writeFileSync(t.conf, originalConf)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  const log = path.join(t.home, "uwsm-fd8.log")
+  for (let i = 0; i < 60; i++) {
+    if (fs.existsSync(log) && fs.readFileSync(log, "utf8").trim().split("\n").length >= 2) break
+    cp.spawnSync("sleep", ["0.05"])
+  }
+  const lines = fs.readFileSync(log, "utf8").trim().split("\n")
+  assert.ok(lines.length >= 2, "both launches should record: " + JSON.stringify(lines))
+  assert.ok(lines.every((line) => line === "clean"), "fd 8 leaked to child: " + JSON.stringify(lines))
+  t.cleanup()
+}
+
+// symlinked wick directory: refused before chmod/writes (migration and save)
+{
+  const t = sandbox(true, true)
+  const real = path.join(t.home, "real-wick")
+  fs.mkdirSync(real, { recursive: true })
+  fs.chmodSync(real, 0o755)
+  fs.mkdirSync(path.dirname(t.dir), { recursive: true })
+  fs.writeFileSync(t.conf, originalConf)
+  fs.symlinkSync(real, t.dir)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("symlink"), res.stderr)
+  assert.ok(fs.lstatSync(t.dir).isSymbolicLink())
+  assert.strictEqual(fs.readlinkSync(t.dir), real)
+  assert.deepStrictEqual(fs.readdirSync(real), [])
+  assert.strictEqual(mode(real), 0o755)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  t.cleanup()
+}
+{
+  const t = sandbox(true, true)
+  const real = path.join(t.home, "real-wick")
+  fs.mkdirSync(real, { recursive: true })
+  fs.chmodSync(real, 0o755)
+  fs.mkdirSync(path.dirname(t.dir), { recursive: true })
+  fs.symlinkSync(real, t.dir)
+  const res = t.run(writeScript)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("symlink"), res.stderr)
+  assert.ok(fs.lstatSync(t.dir).isSymbolicLink())
+  assert.deepStrictEqual(fs.readdirSync(real), [])
+  assert.strictEqual(mode(real), 0o755)
+  t.cleanup()
+}
+
+// symlinked schedule.json: refused by a plain save and rolls the take-over back
+{
+  const t = sandbox(true, true)
+  fs.mkdirSync(t.dir, { recursive: true })
+  const target = path.join(t.home, "target-schedule.json")
+  fs.writeFileSync(target, "{}\n")
+  fs.symlinkSync(target, path.join(t.dir, "schedule.json"))
+  const res = t.run(writeScript)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("not a regular file"), res.stderr)
+  assert.ok(fs.lstatSync(path.join(t.dir, "schedule.json")).isSymbolicLink())
+  assert.strictEqual(fs.readFileSync(target, "utf8"), "{}\n")
+  assert.deepStrictEqual(fs.readdirSync(t.dir), ["schedule.json"])
+  t.cleanup()
+}
+{
+  const t = sandbox(true, true)
+  fs.mkdirSync(t.dir, { recursive: true })
+  const target = path.join(t.home, "target-schedule.json")
+  fs.writeFileSync(target, "{}\n")
+  fs.symlinkSync(target, path.join(t.dir, "schedule.json"))
+  fs.writeFileSync(t.conf, originalConf)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("not a regular file"), res.stderr)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.ok(fs.lstatSync(path.join(t.dir, "schedule.json")).isSymbolicLink())
+  assert.strictEqual(fs.readFileSync(target, "utf8"), "{}\n")
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), originalConf)
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock", "hyprsunset.conf.bak", "schedule.json"])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  t.cleanup()
+}
+
+// config edited between snapshot and replace: left alone, attempt rolls back
+{
+  const t = sandbox(true, true, {
+    grep: "/usr/bin/grep \"$@\"\nrc=$?\necho '# user edit' >> \"$HOME/.config/hypr/hyprsunset.conf\"\nexit $rc"
+  })
+  fs.writeFileSync(t.conf, originalConf)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("changed during take-over"), res.stderr)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf + "# user edit\n")
+  assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), originalConf)
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock", "hyprsunset.conf.bak"])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  t.cleanup()
+}
+
+// symlinked lock file: refused before opening it (target not truncated)
+{
+  const t = sandbox(true, true)
+  fs.mkdirSync(t.dir, { recursive: true })
+  const target = path.join(t.home, "lock-target")
+  fs.writeFileSync(target, "KEEP\n")
+  fs.symlinkSync(target, path.join(t.dir, ".migration.lock"))
+  fs.writeFileSync(t.conf, originalConf)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("symlink"), res.stderr)
+  assert.ok(fs.lstatSync(path.join(t.dir, ".migration.lock")).isSymbolicLink())
+  assert.strictEqual(fs.readFileSync(target, "utf8"), "KEEP\n")
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
   t.cleanup()
 }
 

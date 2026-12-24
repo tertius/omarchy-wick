@@ -409,17 +409,28 @@ function parseBrightness(text) {
 
 // Shell lines that write the schedule JSON: private (0600 in a 0700 directory
 // — it can contain coordinates) and atomic (temp file + rename in the same
-// directory, so a crash never leaves a half-written schedule).
+// directory, so a crash never leaves a half-written schedule). Refuses to
+// write through a symlinked directory or over a non-regular schedule.json.
 function scheduleWriteLines(json) {
   return [
+    "umask 077",
     "mkdir -p \"$HOME/.config/omarchy/wick\"",
-    "chmod 700 \"$HOME/.config/omarchy/wick\" 2>/dev/null || true",
+    "if [ -L \"$HOME/.config/omarchy/wick\" ]; then",
+    "  echo \"wick: $HOME/.config/omarchy/wick is a symlink; refusing to write\" >&2",
+    "  false",
+    "fi",
+    "sched=\"$HOME/.config/omarchy/wick/schedule.json\"",
+    "if [ -L \"$sched\" ] || { [ -e \"$sched\" ] && [ ! -f \"$sched\" ]; }; then",
+    "  echo \"wick: $sched is not a regular file; refusing to write\" >&2",
+    "  false",
+    "fi",
+    "chmod 700 \"$HOME/.config/omarchy/wick\"",
     "schedTmp=$(mktemp \"$HOME/.config/omarchy/wick/.schedule.json.XXXXXX\")",
     "cat > \"$schedTmp\" <<'OMARCHY_WICK_JSON'",
     String(json).replace(/\n$/, ""),
     "OMARCHY_WICK_JSON",
     "chmod 600 \"$schedTmp\"",
-    "mv -f \"$schedTmp\" \"$HOME/.config/omarchy/wick/schedule.json\""
+    "mv -f \"$schedTmp\" \"$sched\""
   ]
 }
 
@@ -437,6 +448,7 @@ function scheduleWriteScript(json) {
 function migrationScript(idleConf, json) {
   var lines = [
     "set -euE",
+    "umask 077",
     "conf=\"$HOME/.config/hypr/hyprsunset.conf\"",
     "dir=\"$HOME/.config/omarchy/wick\"",
     "bak=\"$dir/hyprsunset.conf.bak\"",
@@ -451,16 +463,24 @@ function migrationScript(idleConf, json) {
     "  rc=$?",
     "  trap - ERR",
     "  set +eu",
+    "  keep_snap=0",
     "  if [ \"$replaced\" = 1 ]; then",
     "    if [ \"$had_conf\" = 1 ]; then",
     "      restoreTmp=$(mktemp \"$HOME/.config/hypr/.wick-restore.XXXXXX\")",
-    "      if [ -n \"$restoreTmp\" ] && cp -p \"$snap\" \"$restoreTmp\"; then mv -f \"$restoreTmp\" \"$conf\"; else rm -f \"$restoreTmp\"; fi",
+    "      if [ -n \"$restoreTmp\" ] && cp -p \"$snap\" \"$restoreTmp\" && mv -f \"$restoreTmp\" \"$conf\"; then",
+    "        :",
+    "      else",
+    "        rm -f \"$restoreTmp\"",
+    // Last resort: copy without the atomic rename; keep the snapshot for
+    // manual recovery if even that fails.
+    "        cp -p \"$snap\" \"$conf\" || keep_snap=1",
+    "      fi",
     "    else",
     "      rm -f \"$conf\"",
     "    fi",
     "  fi",
     // Only this attempt's own temporary paths; never glob other attempts.
-    "  [ -z \"$snap\" ] || rm -f \"$snap\"",
+    "  [ \"$keep_snap\" = 1 ] || { [ -z \"$snap\" ] || rm -f \"$snap\"; }",
     "  [ -z \"$bakTmp\" ] || rm -f \"$bakTmp\"",
     "  [ -z \"$confTmp\" ] || rm -f \"$confTmp\"",
     "  [ -z \"$schedTmp\" ] || rm -f \"$schedTmp\"",
@@ -468,19 +488,30 @@ function migrationScript(idleConf, json) {
     "}",
     "trap rollback ERR",
     "mkdir -p \"$dir\" \"$HOME/.config/hypr\"",
-    "chmod 700 \"$dir\" 2>/dev/null || true",
+    // Refuse a symlinked wick directory (chmod/writes would follow it).
+    "if [ -L \"$dir\" ]; then",
+    "  echo \"wick: $dir is a symlink; refusing to take over\" >&2",
+    "  false",
+    "fi",
+    "chmod 700 \"$dir\"",
+    // Serialize take-over attempts across widget instances. The lock
+    // descriptor is closed (8>&-) for every long-lived child below so a
+    // started hyprsunset cannot keep the lock held after this script exits.
+    "if [ -L \"$lock\" ]; then",
+    "  echo \"wick: $lock is a symlink; refusing to take over\" >&2",
+    "  false",
+    "fi",
+    "exec 8>\"$lock\"",
+    "chmod 600 \"$lock\"",
+    "if ! flock -w 5 8; then",
+    "  echo \"wick: another schedule take-over is still running\" >&2",
+    "  exit 1",
+    "fi",
     // Refuse to replace a symlinked config: the atomic rename would turn the
     // user's symlink into a regular file, and rollback cannot restore a link.
     "if [ -L \"$conf\" ]; then",
     "  echo \"wick: $conf is a symlink; refusing to replace it\" >&2",
-    "  exit 1",
-    "fi",
-    // Serialize take-over attempts across widget instances.
-    "exec 8>\"$lock\"",
-    "chmod 600 \"$lock\" 2>/dev/null || true",
-    "if ! flock -w 5 8; then",
-    "  echo \"wick: another schedule take-over is still running\" >&2",
-    "  exit 1",
+    "  false",
     "fi",
     // Record whether this attempt starts with a config and snapshot it into a
     // private per-attempt temp file (cp -p keeps the original mode).
@@ -500,6 +531,16 @@ function migrationScript(idleConf, json) {
     "  mv -f \"$bakTmp\" \"$bak\"",
     "  bakTmp=\"\"",
     "fi",
+    // Final checks right before the rename: the config must still be the
+    // regular file we snapshotted (not a symlink, not edited concurrently).
+    "if [ -L \"$conf\" ]; then",
+    "  echo \"wick: $conf became a symlink; refusing to replace it\" >&2",
+    "  false",
+    "fi",
+    "if [ \"$had_conf\" = 1 ] && ! cmp -s \"$conf\" \"$snap\"; then",
+    "  echo \"wick: $conf changed during take-over; leaving it alone\" >&2",
+    "  false",
+    "fi",
     "confTmp=$(mktemp \"$HOME/.config/hypr/.wick-hyprsunset.XXXXXX\")",
     "cat > \"$confTmp\" <<'OMARCHY_WICK_CONF'",
     String(idleConf).replace(/\n$/, ""),
@@ -514,15 +555,15 @@ function migrationScript(idleConf, json) {
     // fight over the socket and leave it refusing connections.
     "pkill -x hyprsunset 2>/dev/null || true",
     "for _ in {1..50}; do pgrep -x hyprsunset >/dev/null 2>&1 || break; sleep 0.1; done",
-    "setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &",
+    "setsid uwsm-app -- hyprsunset >/dev/null 2>&1 8>&- &",
     "for _ in {1..80}; do omarchy-runs-hyprsunset && hyprctl hyprsunset temperature >/dev/null 2>&1 && break; sleep 0.1; done",
-    "if ! omarchy-runs-hyprsunset; then setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 2; fi",
+    "if ! omarchy-runs-hyprsunset; then setsid uwsm-app -- hyprsunset >/dev/null 2>&1 8>&- & sleep 2; fi",
     "omarchy-runs-hyprsunset",
     "hyprctl hyprsunset temperature >/dev/null 2>&1"
   ]
   // The schedule write below is under the same ERR trap: if it fails after the
   // config was replaced, rollback restores this attempt's starting config.
-  return lines.join("\n") + "\n" + scheduleWriteLines(json).join("\n") + "\ntrap - ERR\nrm -f \"$snap\"\n"
+  return lines.join("\n") + "\n" + scheduleWriteLines(json).join("\n") + "\ntrap - ERR\nrm -f \"$snap\" 2>/dev/null || true\n"
 }
 
 if (typeof module !== "undefined") {
