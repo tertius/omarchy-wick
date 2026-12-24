@@ -28,6 +28,15 @@ BarWidget {
   property var location: null
   property bool scheduleLoaded: false
   property bool schedulePage: false
+  property string schedulePreset: "custom"
+  property int fadeMinutes: 20
+  property bool fading: false
+  property real fadeStartMs: 0
+  property int fadeDurationMs: 1
+  property real fadeFromTemperature: 6500
+  property real fadeFromDim: 100
+  property real fadeToTemperature: 6500
+  property real fadeToDim: 100
   property bool confIdle: true
   property bool migrating: false
   property bool scheduleStartupPending: true
@@ -90,6 +99,14 @@ BarWidget {
       : strings.t("temperature.value").arg(Math.round(value))
   }
 
+  function stepName(time) {
+    if (time === "sunrise") return strings.t("schedule.step_name.sunrise")
+    if (time === "sunset-60") return strings.t("schedule.step_name.sunset_before")
+    if (time === "sunset") return strings.t("schedule.step_name.sunset")
+    if (time === "sunset+60") return strings.t("schedule.step_name.sunset_after")
+    return String(time)
+  }
+
   // ---- hyprsunset state --------------------------------------------------
 
   function refresh() {
@@ -133,6 +150,7 @@ BarWidget {
   // ---- manual controls ---------------------------------------------------
 
   function setTemperature(value) {
+    root.cancelFade()
     var next = Math.round(root.clamp(Number(value) || root.nightTemperature, root.minTemperature, root.maxTemperature))
     if (next >= Model.OFF_FROM) {
       root.temperature = root.maxTemperature
@@ -144,12 +162,14 @@ BarWidget {
   }
 
   function setDim(value) {
+    root.cancelFade()
     var next = Math.round(root.clamp(Number(value) || root.maxDim, root.minDim, root.maxDim))
     root.dimLevel = next
     root.apply("hyprctl hyprsunset gamma " + next)
   }
 
   function turnOff() {
+    root.cancelFade()
     root.temperature = root.maxTemperature
     root.dimLevel = root.maxDim
     root.apply("hyprctl hyprsunset gamma " + root.maxDim
@@ -191,6 +211,8 @@ BarWidget {
     root.scheduleEnabled = parsed.enabled
     root.steps = parsed.steps
     root.location = parsed.location
+    root.schedulePreset = parsed.preset === "dusk" ? "dusk" : "custom"
+    root.fadeMinutes = parsed.fadeMinutes
     root.confIdle = Model.isIdleConf(confText)
     root.todayStamp = new Date().toDateString()
     root.scheduleLoaded = true
@@ -235,6 +257,7 @@ BarWidget {
 
   function applyDueStep() {
     if (!root.scheduleEnabled || !root.scheduleLoaded || !root.loaded || root.migrating) return
+    root.cancelFade()
     var step = Model.activeStep(root.steps, root.location, new Date())
     if (!step) return
     var target = Math.round(step.temperature)
@@ -246,6 +269,70 @@ BarWidget {
     root.temperature = target >= Model.OFF_FROM ? root.maxTemperature : target
     root.dimLevel = dim
     root.apply(root.stateCommand(target, dim))
+  }
+
+  // ---- fading scheduled transitions ---------------------------------------
+
+  function cancelFade() {
+    if (fadeTimer.running) fadeTimer.stop()
+    root.fading = false
+  }
+
+  // Intermediate fade samples are sent as plain temperature/gamma even above
+  // OFF_FROM so the ramp stays smooth; identity is used only for the final
+  // sample of an Off target.
+  function fadeStateCommand(temperature, dim, finalSample) {
+    var t = Math.round(temperature)
+    var g = Math.round(dim)
+    if (finalSample && t >= Model.OFF_FROM)
+      return "hyprctl hyprsunset gamma " + g + "; hyprctl hyprsunset temperature " + root.maxTemperature + "; hyprctl hyprsunset identity"
+    return "hyprctl hyprsunset temperature " + t + "; hyprctl hyprsunset gamma " + g
+  }
+
+  // Transition to a step at its scheduled time: instant when the fade is 0 or
+  // state is not loaded yet, otherwise interpolated over fadeMinutes.
+  function transitionToStep(step) {
+    if (!step) return
+    var target = Math.round(step.temperature)
+    var dim = Math.round(Model.clampGamma(step.dim === undefined ? 100 : step.dim))
+    var tempMatches = target >= Model.OFF_FROM
+      ? !root.warm
+      : root.warm && Math.round(root.temperature) === target
+    if (tempMatches && Math.round(root.dimLevel) === dim) return
+    if (root.fadeMinutes <= 0 || !root.loaded) {
+      root.applyDueStep()
+      return
+    }
+    root.cancelFade()
+    root.fadeFromTemperature = root.warm ? Math.round(root.temperature) : root.maxTemperature
+    root.fadeFromDim = Math.round(root.dimLevel)
+    root.fadeToTemperature = target >= Model.OFF_FROM ? root.maxTemperature : target
+    root.fadeToDim = dim
+    root.fadeStartMs = Date.now()
+    root.fadeDurationMs = Math.max(1, root.fadeMinutes * 60000)
+    root.fading = true
+    fadeTimer.start()
+  }
+
+  function fadeTick() {
+    if (!root.fading) {
+      fadeTimer.stop()
+      return
+    }
+    var elapsed = Date.now() - root.fadeStartMs
+    if (elapsed >= root.fadeDurationMs) {
+      const finalTemp = root.fadeToTemperature
+      const finalDim = root.fadeToDim
+      root.cancelFade()
+      root.temperature = finalTemp >= Model.OFF_FROM ? root.maxTemperature : Math.round(finalTemp)
+      root.dimLevel = Math.round(finalDim)
+      root.apply(root.fadeStateCommand(finalTemp, finalDim, true))
+      return
+    }
+    var sample = Model.fadeSample(root.fadeFromTemperature, root.fadeFromDim, root.fadeToTemperature, root.fadeToDim, elapsed / root.fadeDurationMs)
+    root.temperature = sample.temperature
+    root.dimLevel = sample.dim
+    root.apply(root.fadeStateCommand(sample.temperature, sample.dim, false))
   }
 
   // One-shot timer for the next transition, today or tomorrow. Solar steps are
@@ -274,7 +361,7 @@ BarWidget {
       root.migrateSchedule()
       return
     }
-    var json = Model.serializeSchedule(root.scheduleEnabled, root.steps, root.location)
+    var json = Model.serializeSchedule(root.scheduleEnabled, root.steps, root.location, root.schedulePreset, root.fadeMinutes)
     root.apply(Model.scheduleWriteScript(json))
     // Edits only re-arm the timer; the schedule is not forced onto the screen
     // here, so a manual adjustment is not reverted when the schedule is saved.
@@ -291,12 +378,13 @@ BarWidget {
   function migrateSchedule() {
     if (root.migrating) return
     root.migrating = true
-    var json = Model.serializeSchedule(true, root.steps, root.location)
+    var json = Model.serializeSchedule(true, root.steps, root.location, root.schedulePreset, root.fadeMinutes)
     migrateProcess.command = ["bash", "-lc", Model.migrationScript(Model.buildIdleConf(), json)]
     migrateProcess.running = true
   }
 
   function setScheduleEnabled(enabled) {
+    root.cancelFade()
     root.scheduleEnabled = !!enabled
     root.saveSchedule()
     if (root.scheduleEnabled && !root.migrating) {
@@ -304,6 +392,24 @@ BarWidget {
       root.scheduleStartupPending = false
       root.applyDueStep()
     }
+  }
+
+  function setSchedulePreset(preset) {
+    var next = preset === "dusk" ? "dusk" : "custom"
+    if (next === root.schedulePreset) return
+    root.cancelFade()
+    root.schedulePreset = next
+    if (next === "dusk") root.steps = Model.duskSteps()
+    root.saveSchedule()
+    if (next === "dusk" && root.scheduleEnabled && !root.migrating) {
+      root.scheduleStartupPending = false
+      root.applyDueStep()
+    }
+  }
+
+  function commitFadeMinutes(value) {
+    root.fadeMinutes = Model.clampFade(value)
+    root.saveSchedule()
   }
 
   // Editing the step that is active right now updates the screen immediately;
@@ -318,6 +424,7 @@ BarWidget {
   }
 
   function commitStepTime(index, text) {
+    if (root.schedulePreset !== "custom") return false
     var time = Model.normalizeStepTime(text)
     if (time === null || index < 0 || index >= root.steps.length) return false
     var next = []
@@ -352,6 +459,7 @@ BarWidget {
   }
 
   function addStep() {
+    if (root.schedulePreset !== "custom") return
     var next = []
     for (let i = 0; i < root.steps.length; i++)
       next.push({ time: root.steps[i].time, temperature: root.steps[i].temperature, dim: root.steps[i].dim === undefined ? 100 : root.steps[i].dim })
@@ -361,6 +469,7 @@ BarWidget {
   }
 
   function removeStep(index) {
+    if (root.schedulePreset !== "custom") return
     if (root.steps.length <= 2 || index < 0 || index >= root.steps.length) return
     var next = []
     for (let i = 0; i < root.steps.length; i++)
@@ -443,9 +552,18 @@ BarWidget {
     repeat: false
     onTriggered: {
       root.todayStamp = new Date().toDateString()
-      root.applyDueStep()
+      var step = Model.activeStep(root.steps, root.location, new Date())
+      root.transitionToStep(step)
       root.scheduleNextTransition()
     }
+  }
+
+  // Drives an in-progress fade: a sample every 10 s until the fade completes.
+  Timer {
+    id: fadeTimer
+    interval: 10000
+    repeat: true
+    onTriggered: root.fadeTick()
   }
 
   Process {
@@ -500,7 +618,7 @@ BarWidget {
       // Leave the schedule off and record that, so a restart does not retry
       // the take-over without fresh consent.
       root.scheduleEnabled = false
-      var offJson = Model.serializeSchedule(false, root.steps, root.location)
+      var offJson = Model.serializeSchedule(false, root.steps, root.location, root.schedulePreset, root.fadeMinutes)
       root.apply(Model.scheduleWriteScript(offJson))
     }
   }
@@ -835,6 +953,90 @@ BarWidget {
         }
       }
 
+      // Schedule preset: dusk ramp around sunset, or fully custom steps.
+      Column {
+        width: parent.width
+        spacing: Style.space(4)
+
+        Text {
+          textFormat: Text.PlainText
+          text: strings.t("schedule.preset.label")
+          color: Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
+        Row {
+          width: parent.width
+          spacing: Style.space(6)
+
+          Button {
+            width: (scheduleColumn.width - Style.space(6)) / 2
+            text: strings.t("schedule.preset.dusk")
+            selected: root.schedulePreset === "dusk"
+            bordered: true
+            foreground: Commons.Color.popups.text
+            onClicked: root.setSchedulePreset("dusk")
+          }
+
+          Button {
+            width: (scheduleColumn.width - Style.space(6)) / 2
+            text: strings.t("schedule.preset.custom")
+            selected: root.schedulePreset !== "dusk"
+            bordered: true
+            foreground: Commons.Color.popups.text
+            onClicked: root.setSchedulePreset("custom")
+          }
+        }
+      }
+
+      // Fade duration for scheduled transitions.
+      Column {
+        width: parent.width
+        spacing: Style.space(2)
+
+        Item {
+          width: parent.width
+          height: Math.max(fadeCaption.implicitHeight, fadeValue.implicitHeight)
+
+          Text {
+            id: fadeCaption
+            anchors.left: parent.left
+            anchors.bottom: parent.bottom
+            textFormat: Text.PlainText
+            text: strings.t("schedule.fade.label")
+            color: Qt.darker(Commons.Color.popups.text, 1.5)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+
+          Text {
+            id: fadeValue
+            anchors.right: parent.right
+            anchors.baseline: fadeCaption.baseline
+            textFormat: Text.PlainText
+            text: root.fadeMinutes <= 0
+              ? strings.t("schedule.fade.instant")
+              : strings.t("schedule.fade.value").arg(root.fadeMinutes)
+            color: Qt.darker(Commons.Color.popups.text, 1.5)
+            font.family: Style.font.family
+            font.pixelSize: Style.font.caption
+          }
+        }
+
+        PanelSlider {
+          bar: root.bar
+          width: parent.width
+          minimum: Model.FADE_MIN
+          maximum: Model.FADE_MAX
+          step: Model.FADE_STEP
+          integer: true
+          value: root.fadeMinutes
+          onMoved: function(value) { root.fadeMinutes = Math.round(value) }
+          onReleased: function(value) { root.commitFadeMinutes(Math.round(value)) }
+        }
+      }
+
       // Coordinates for sunrise/sunset steps. Both fields commit together.
       Column {
         width: parent.width
@@ -928,14 +1130,24 @@ BarWidget {
             Text {
               id: stepLabel
               anchors.left: parent.left
-              anchors.right: timeField.left
-              anchors.rightMargin: Style.space(8)
+              anchors.right: root.schedulePreset === "custom" ? timeField.left : parent.right
+              anchors.rightMargin: root.schedulePreset === "custom" ? Style.space(8) : 0
               anchors.verticalCenter: parent.verticalCenter
               elide: Text.ElideRight
               textFormat: Text.PlainText
-              text: Model.isSolarTime(stepColumn.modelData.time) && stepColumn.resolvedLabel !== ""
-                ? strings.t("schedule.step_temp_resolved").arg(stepColumn.index + 1).arg(root.temperatureLabel(stepColumn.draftTemperature)).arg(stepColumn.resolvedLabel)
-                : strings.t("schedule.step_temp").arg(stepColumn.index + 1).arg(root.temperatureLabel(stepColumn.draftTemperature))
+              text: {
+                const resolved = stepColumn.resolvedLabel
+                const temp = root.temperatureLabel(stepColumn.draftTemperature)
+                if (root.schedulePreset !== "custom") {
+                  const name = root.stepName(stepColumn.modelData.time)
+                  return resolved !== ""
+                    ? strings.t("schedule.named_step_resolved").arg(name).arg(temp).arg(resolved)
+                    : strings.t("schedule.named_step").arg(name).arg(temp)
+                }
+                return Model.isSolarTime(stepColumn.modelData.time) && resolved !== ""
+                  ? strings.t("schedule.step_temp_resolved").arg(stepColumn.index + 1).arg(temp).arg(resolved)
+                  : strings.t("schedule.step_temp").arg(stepColumn.index + 1).arg(temp)
+              }
               color: Commons.Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.body
@@ -943,7 +1155,7 @@ BarWidget {
 
             Button {
               id: removeButton
-              visible: root.steps.length > 2
+              visible: root.schedulePreset === "custom" && root.steps.length > 2
               anchors.right: parent.right
               anchors.verticalCenter: parent.verticalCenter
               text: "✕"
@@ -955,6 +1167,7 @@ BarWidget {
 
             TextField {
               id: timeField
+              visible: root.schedulePreset === "custom"
               anchors.right: removeButton.visible ? removeButton.left : parent.right
               anchors.rightMargin: removeButton.visible ? Style.space(6) : 0
               anchors.verticalCenter: parent.verticalCenter
@@ -1025,6 +1238,7 @@ BarWidget {
 
       Button {
         width: parent.width
+        visible: root.schedulePreset === "custom"
         text: strings.t("schedule.add")
         bordered: true
         foreground: Commons.Color.popups.text
@@ -1034,7 +1248,9 @@ BarWidget {
       Text {
         width: parent.width
         textFormat: Text.PlainText
-        text: root.scheduleEnabled ? strings.t("schedule.hint") : strings.t("schedule.disabled_hint")
+        text: !root.scheduleEnabled
+          ? strings.t("schedule.disabled_hint")
+          : root.schedulePreset === "custom" ? strings.t("schedule.hint") : strings.t("schedule.dusk_hint")
         color: Qt.darker(Commons.Color.popups.text, 1.5)
         font.family: Style.font.family
         font.pixelSize: Style.font.caption

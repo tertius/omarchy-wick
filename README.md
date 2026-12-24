@@ -12,7 +12,7 @@ monitors over DDC/CI — driven by Hyprland's `hyprsunset`.
 - **Temperature slider** — 1500 K to 6500 K (any value, not just 4000/6500)
 - **Dim slider** — software gamma dimming (50–100 %), independent of the panel backlight
 - **Presets** — Off, 4000 K, 3000 K, 2200 K
-- **Schedule** — adjustable steps (clock time or `sunrise`/`sunset` ± minutes from coordinates), each with its own temperature **and dim (gamma) level**, automatic enable, add/remove steps, applied by the widget's own timer
+- **Schedule** — a **Dusk ramp** preset (Off at sunrise, warm from 1 h before sunset, peak warmth at sunset, settled 1 h after) or fully **Custom** steps, each with its own temperature and dim (gamma) level, plus a **fade duration** (0–60 min, 5-min steps, default 20 min) so scheduled transitions blend smoothly instead of jumping; automatic enable, applied by the widget's own timer
 - **External monitor brightness** — hardware DDC/CI brightness rows for every external monitor that answers DDC/CI (no gamma crush)
 - **Bar icon** — highlighted while the screen is warm; tooltip shows temperature and dim level; state re-read on hover so scheduled profile changes appear
 - **Mouse shortcuts** — left click opens the popup, right click toggles night light, scroll wheel steps the temperature by 250 K
@@ -58,17 +58,28 @@ run on an installed copy to check the manifest.
 The Schedule page edits the automatic day/night schedule:
 
 - **Automatic schedule** — on/off toggle; times are kept while it is off.
-- **Steps** — each has a time, a temperature slider (6500 K or above means
-  *Off*), a **Dim** slider (gamma 50–100 %), and a remove button (hidden while
-  only two steps remain). A time is either a clock time (`HH:MM`), or a solar
-  event: `sunrise`, `sunset`, or an offset in minutes such as `sunset+30` or
-  `sunrise-15` (offset clamped to ±180 minutes). Applying a step sets its
-  temperature and dim together; dimming stays active on the identity (Off)
-  profile, so a bright-but-dimmed daytime step works too.
+- **Schedule type** — **Dusk ramp (±1 h)** or **Custom**:
+  - *Dusk ramp* fixes four solar times: **Sunrise** (Off), **1 h before sunset**
+    (warm start, 4300 K), **Sunset** (peak warmth, 2600 K), and **1 h after
+    sunset** (settled, 2600 K at 80 % dim). Temperature and dim are editable
+    per step; the times follow your coordinates. Set coordinates for the
+    solar times to resolve.
+  - *Custom* gives editable steps: each has a time, a temperature slider
+    (6500 K or above means *Off*), a **Dim** slider (gamma 50–100 %), and a
+    remove button (hidden while only two steps remain). A time is either a
+    clock time (`HH:MM`), or a solar event: `sunrise`, `sunset`, or an offset
+    in minutes such as `sunset+30` or `sunrise-15` (offset clamped to ±180
+    minutes). **Add step** appends a new step one hour after the latest one.
+- **Fade duration** — 0–60 min in 5-min steps (default **20 min**); 0 is
+  instant. At a scheduled transition the widget interpolates temperature and
+  dim from the current state to the new step over this duration (smoothstep
+  curve, sampled every 10 s). 15–30 min is a comfortable dusk fade; 5 min is
+  quick; 60 min is very gradual. A manual adjustment cancels an in-progress
+  fade and holds until the next scheduled step; startup applies the active
+  step immediately.
 - **Coordinates** — Latitude/Longitude fields (decimal degrees, WGS84) enable
   the solar steps; today's resolved sunrise/sunset times are shown below them,
   and each solar step shows its resolved clock time in its label.
-- **Add step** appends a new step one hour after the latest one.
 - The widget applies the step at or before the current time. A one-shot timer
   is armed for the next transition, resolving tomorrow's sunrise/sunset
   against tomorrow's date, so the schedule shifts by a minute or two each day
@@ -80,7 +91,9 @@ The Schedule page edits the automatic day/night schedule:
 Storage:
 
 - Source of truth: `~/.config/omarchy/wick/schedule.json` (`enabled`,
-  `location: {latitude, longitude}`, `steps: [{time, temperature, dim}]`).
+  `location: {latitude, longitude}`, `preset: "dusk"|"custom"`,
+  `fadeMinutes`, `steps: [{time, temperature, dim}]`; version 1 files without
+  `preset`/`fadeMinutes` load as `custom` with a 20-minute fade).
   It may contain your coordinates, so it is written atomically and readable
   only by you (`0700` directory, `0600` file).
 - `~/.config/hypr/hyprsunset.conf` is set to an inert identity-only profile so

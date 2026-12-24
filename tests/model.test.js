@@ -136,11 +136,13 @@ assert.deepStrictEqual(Model.parseSchedule(json, conf), {
   steps: [
     { time: "sunrise", temperature: 6500, dim: 100 },
     { time: "sunset+15", temperature: 4000, dim: 75 }
-  ]
+  ],
+  preset: "custom",
+  fadeMinutes: 20
 })
 // parseSchedule: falls back to conf profiles when JSON is missing or malformed
-assert.deepStrictEqual(Model.parseSchedule("", conf), { enabled: true, location: null, steps: profiles })
-assert.deepStrictEqual(Model.parseSchedule("{not json", conf), { enabled: true, location: null, steps: profiles })
+assert.deepStrictEqual(Model.parseSchedule("", conf), { enabled: true, location: null, steps: profiles, preset: "custom", fadeMinutes: 20 })
+assert.deepStrictEqual(Model.parseSchedule("{not json", conf), { enabled: true, location: null, steps: profiles, preset: "custom", fadeMinutes: 20 })
 // parseSchedule: defaults when there is nothing, or only the idle conf
 assert.deepStrictEqual(Model.parseSchedule("", "").steps, [
   { time: "07:00", temperature: 6500, dim: 100 },
@@ -167,7 +169,9 @@ assert.deepStrictEqual(round, {
   steps: [
     { time: "sunrise", temperature: 6500, dim: 100 },
     { time: "22:30", temperature: 3200, dim: 85 }
-  ]
+  ],
+  preset: "custom",
+  fadeMinutes: 20
 })
 
 // nextStepTime: one hour after the latest, skipping taken slots, wraps at midnight
@@ -189,6 +193,40 @@ assert.deepStrictEqual(Model.parseBrightness("DP-1 60\nHDMI-A-1 45\neDP-1 90\nga
   "DP-1": 60,
   "HDMI-A-1": 45
 })
+
+// ---- fade durations and schedule presets ------------------------------------
+assert.strictEqual(Model.clampFade(-5), 0)
+assert.strictEqual(Model.clampFade(999), 60)
+assert.strictEqual(Model.clampFade("15"), 15)
+assert.strictEqual(Model.clampFade("nope"), 20)
+assert.deepStrictEqual(Model.fadeSample(6500, 100, 2700, 80, 0), { temperature: 6500, dim: 100 })
+assert.deepStrictEqual(Model.fadeSample(6500, 100, 2700, 80, 1), { temperature: 2700, dim: 80 })
+assert.deepStrictEqual(Model.fadeSample(6500, 100, 2700, 80, 0.5), { temperature: 4600, dim: 90 })
+assert.deepStrictEqual(Model.fadeSample(1000, 0, 2000, 100, -1), { temperature: 1000, dim: 0 })
+assert.deepStrictEqual(Model.duskSteps().map((s) => s.time), ["sunrise", "sunset-60", "sunset", "sunset+60"])
+assert.strictEqual(Model.duskSteps()[2].temperature, 2600)
+// dusk preset fixes the four solar times while keeping stored values for them
+const duskParsed = Model.parseSchedule(JSON.stringify({
+  preset: "dusk",
+  fadeMinutes: 35,
+  steps: [
+    { time: "sunset", temperature: 2400, dim: 90 },
+    { time: "20:00", temperature: 3000, dim: 100 }
+  ]
+}), "")
+assert.strictEqual(duskParsed.preset, "dusk")
+assert.strictEqual(duskParsed.fadeMinutes, 35)
+assert.deepStrictEqual(duskParsed.steps.map((s) => s.time), ["sunrise", "sunset-60", "sunset", "sunset+60"])
+assert.strictEqual(duskParsed.steps[1].temperature, 4300)
+assert.strictEqual(duskParsed.steps[2].temperature, 2400)
+assert.strictEqual(duskParsed.steps[2].dim, 90)
+// preset and fade round-trip through serialize/parse
+const duskRound = Model.parseSchedule(Model.serializeSchedule(true, Model.duskSteps(), null, "dusk", 45), "")
+assert.strictEqual(duskRound.preset, "dusk")
+assert.strictEqual(duskRound.fadeMinutes, 45)
+assert.deepStrictEqual(duskRound.steps, Model.duskSteps())
+assert.strictEqual(JSON.parse(Model.serializeSchedule(true, Model.duskSteps(), null)).preset, "custom")
+assert.strictEqual(JSON.parse(Model.serializeSchedule(true, Model.duskSteps(), null, "dusk", 999)).fadeMinutes, 60)
 
 // ---- schedule writes and the hyprsunset take-over script --------------------
 const fs = require("node:fs")

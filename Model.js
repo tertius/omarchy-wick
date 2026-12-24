@@ -9,6 +9,22 @@ var MIN_GAMMA = 50
 var MAX_GAMMA = 100
 var MINUTES_PER_DAY = 24 * 60
 var MAX_SOLAR_OFFSET = 180
+var FADE_MIN = 0
+var FADE_MAX = 60
+var FADE_STEP = 5
+var FADE_DEFAULT = 20
+var PRESET_DUSK = "dusk"
+var PRESET_CUSTOM = "custom"
+
+// Three-point dusk ramp around sunset, plus a sunrise reset back to daylight:
+// warm start an hour before sunset, peak warmth at sunset, settled (dimmer)
+// night an hour after.
+var DUSK_STEPS = [
+  { time: "sunrise", temperature: 6500, dim: 100 },
+  { time: "sunset-60", temperature: 4300, dim: 100 },
+  { time: "sunset", temperature: 2600, dim: 100 },
+  { time: "sunset+60", temperature: 2600, dim: 80 }
+]
 
 var DEFAULT_STEPS = [
   { time: "07:00", temperature: 6500, dim: 100 },
@@ -91,6 +107,49 @@ function copyStep(step) {
     temperature: step.temperature,
     dim: step.dim === undefined || step.dim === null ? 100 : step.dim
   }
+}
+
+function clampFade(value) {
+  var number = Number(value)
+  if (!isFinite(number)) return FADE_DEFAULT
+  return Math.max(FADE_MIN, Math.min(FADE_MAX, Math.round(number)))
+}
+
+// Smoothstep interpolation between two states for a fade in progress (0..1).
+function fadeSample(fromTemperature, fromDim, toTemperature, toDim, progress) {
+  var p = Number(progress)
+  if (!isFinite(p)) p = 0
+  p = Math.max(0, Math.min(1, p))
+  var eased = p * p * (3 - 2 * p)
+  return {
+    temperature: Math.round(Number(fromTemperature) + (Number(toTemperature) - Number(fromTemperature)) * eased),
+    dim: Math.round(Number(fromDim) + (Number(toDim) - Number(fromDim)) * eased)
+  }
+}
+
+function duskSteps() {
+  var steps = []
+  for (var i = 0; i < DUSK_STEPS.length; i++) steps.push(copyStep(DUSK_STEPS[i]))
+  return steps
+}
+
+// The dusk preset fixes the four solar times; stored temperatures and dims for
+// those times are kept, missing steps come from the template.
+function normalizeDuskSteps(steps) {
+  var template = duskSteps()
+  var result = []
+  for (var i = 0; i < template.length; i++) {
+    var step = template[i]
+    for (var j = 0; j < steps.length; j++) {
+      if (steps[j].time === step.time) {
+        step.temperature = steps[j].temperature
+        step.dim = steps[j].dim
+        break
+      }
+    }
+    result.push(step)
+  }
+  return result
 }
 
 // ---- solar times (NOAA sunrise equation) --------------------------------
@@ -310,10 +369,14 @@ function parseSchedule(jsonText, confText) {
         }
         if (steps.length > 0) {
           var location = parseLocation(parsed.location)
+          var preset = parsed.preset === PRESET_DUSK ? PRESET_DUSK : PRESET_CUSTOM
+          if (preset === PRESET_DUSK) steps = normalizeDuskSteps(steps)
           return {
             enabled: parsed.enabled !== false,
             location: location,
-            steps: sortSteps(steps, location)
+            steps: sortSteps(steps, location),
+            preset: preset,
+            fadeMinutes: clampFade(parsed.fadeMinutes === undefined || parsed.fadeMinutes === null ? FADE_DEFAULT : parsed.fadeMinutes)
           }
         }
       }
@@ -321,11 +384,11 @@ function parseSchedule(jsonText, confText) {
   }
   var fromConf = parseProfiles(confText)
   if (fromConf.length > 0 && !isIdleConf(confText))
-    return { enabled: isEnabledBySteps(fromConf), location: null, steps: fromConf }
-  return { enabled: true, location: null, steps: defaultSteps() }
+    return { enabled: isEnabledBySteps(fromConf), location: null, steps: fromConf, preset: PRESET_CUSTOM, fadeMinutes: FADE_DEFAULT }
+  return { enabled: true, location: null, steps: defaultSteps(), preset: PRESET_CUSTOM, fadeMinutes: FADE_DEFAULT }
 }
 
-function serializeSchedule(enabled, steps, location) {
+function serializeSchedule(enabled, steps, location, preset, fadeMinutes) {
   var clean = []
   for (var i = 0; i < steps.length; i++) {
     var time = normalizeStepTime(steps[i].time)
@@ -338,9 +401,11 @@ function serializeSchedule(enabled, steps, location) {
   }
   var loc = parseLocation(location)
   var payload = {
-    version: 1,
+    version: 2,
     enabled: !!enabled,
     location: loc ? { latitude: loc.latitude, longitude: loc.longitude } : null,
+    preset: preset === PRESET_DUSK ? PRESET_DUSK : PRESET_CUSTOM,
+    fadeMinutes: clampFade(fadeMinutes === undefined || fadeMinutes === null ? FADE_DEFAULT : fadeMinutes),
     steps: clean
   }
   return JSON.stringify(payload, null, 2) + "\n"
@@ -573,8 +638,18 @@ if (typeof module !== "undefined") {
     OFF_FROM: OFF_FROM,
     MIN_GAMMA: MIN_GAMMA,
     MAX_GAMMA: MAX_GAMMA,
+    FADE_MIN: FADE_MIN,
+    FADE_MAX: FADE_MAX,
+    FADE_STEP: FADE_STEP,
+    FADE_DEFAULT: FADE_DEFAULT,
+    PRESET_DUSK: PRESET_DUSK,
+    PRESET_CUSTOM: PRESET_CUSTOM,
     clampTemperature: clampTemperature,
     clampGamma: clampGamma,
+    clampFade: clampFade,
+    fadeSample: fadeSample,
+    duskSteps: duskSteps,
+    normalizeDuskSteps: normalizeDuskSteps,
     pad2: pad2,
     wrapMinutes: wrapMinutes,
     formatMinutes: formatMinutes,
