@@ -38,16 +38,9 @@ omarchy plugin add https://github.com/tertius/omarchy-wick.git --enable
 omarchy bar put io.github.tertius.wick --section right
 ```
 
-Or copy/clone the folder into the plugins directory under its namespaced ID:
-
-```bash
-git clone https://github.com/tertius/omarchy-wick.git ~/.config/omarchy/plugins/io.github.tertius.wick
-omarchy plugin validate ~/.config/omarchy/plugins/io.github.tertius.wick
-omarchy bar put io.github.tertius.wick --section right
-```
-
 The shell picks the plugin up on save; if it does not appear, run
-`omarchy-shell shell rescanPlugins`.
+`omarchy-shell shell rescanPlugins`. `omarchy plugin validate <folder>` can be
+run on an installed copy to check the manifest.
 
 ## Usage
 

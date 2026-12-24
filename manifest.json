@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.tertius.wick",
   "name": "Wick",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "author": "tertius",
   "license": "MIT",
   "description": "Wick \u2014 night light in the bar: color temperature, dimming, an adjustable solar schedule, and external monitor brightness",
