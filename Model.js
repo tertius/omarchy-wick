@@ -428,25 +428,29 @@ function scheduleWriteScript(json) {
 }
 
 // Shell script that takes over hyprsunset's profile scheduler and writes the
-// enabled schedule JSON only after that succeeds. It snapshots the config this
-// attempt started with, keeps a verified recovery copy of a custom config,
-// replaces the config atomically, and on any failure (backup, replace,
-// hyprsunset start, or the schedule write) restores exactly that snapshot — or
-// removes the file when there was no config — never an older backup. Pure so
-// the safety properties can be unit-tested by executing it.
+// enabled schedule JSON only after that succeeds. Migrations are serialized
+// with flock; each attempt uses its own mktemp snapshot/backup/config paths,
+// rolls back only what it created (restoring the exact config it started with
+// — or removing the file when there was none — never an older backup), and
+// refuses to replace a symlinked hyprsunset.conf. Pure so the safety
+// properties can be unit-tested by executing it.
 function migrationScript(idleConf, json) {
   var lines = [
     "set -euE",
     "conf=\"$HOME/.config/hypr/hyprsunset.conf\"",
     "dir=\"$HOME/.config/omarchy/wick\"",
     "bak=\"$dir/hyprsunset.conf.bak\"",
-    "snap=\"$dir/.hyprsunset.conf.this-attempt\"",
+    "lock=\"$dir/.migration.lock\"",
+    "snap=\"\"",
+    "bakTmp=\"\"",
+    "confTmp=\"\"",
+    "schedTmp=\"\"",
     "had_conf=0",
     "replaced=0",
     "rollback() {",
     "  rc=$?",
     "  trap - ERR",
-    "  set +e",
+    "  set +eu",
     "  if [ \"$replaced\" = 1 ]; then",
     "    if [ \"$had_conf\" = 1 ]; then",
     "      restoreTmp=$(mktemp \"$HOME/.config/hypr/.wick-restore.XXXXXX\")",
@@ -455,16 +459,33 @@ function migrationScript(idleConf, json) {
     "      rm -f \"$conf\"",
     "    fi",
     "  fi",
-    "  rm -f \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\" \"$dir\"/.schedule.json.* \"$HOME/.config/hypr\"/.wick-hyprsunset.* 2>/dev/null",
+    // Only this attempt's own temporary paths; never glob other attempts.
+    "  [ -z \"$snap\" ] || rm -f \"$snap\"",
+    "  [ -z \"$bakTmp\" ] || rm -f \"$bakTmp\"",
+    "  [ -z \"$confTmp\" ] || rm -f \"$confTmp\"",
+    "  [ -z \"$schedTmp\" ] || rm -f \"$schedTmp\"",
     "  exit \"$rc\"",
     "}",
     "trap rollback ERR",
     "mkdir -p \"$dir\" \"$HOME/.config/hypr\"",
     "chmod 700 \"$dir\" 2>/dev/null || true",
-    "rm -f \"$snap\"",
-    // Record whether this attempt starts with a config and snapshot it
-    // (the dir is private; cp -p keeps the original mode for the restore).
+    // Refuse to replace a symlinked config: the atomic rename would turn the
+    // user's symlink into a regular file, and rollback cannot restore a link.
+    "if [ -L \"$conf\" ]; then",
+    "  echo \"wick: $conf is a symlink; refusing to replace it\" >&2",
+    "  exit 1",
+    "fi",
+    // Serialize take-over attempts across widget instances.
+    "exec 8>\"$lock\"",
+    "chmod 600 \"$lock\" 2>/dev/null || true",
+    "if ! flock -w 5 8; then",
+    "  echo \"wick: another schedule take-over is still running\" >&2",
+    "  exit 1",
+    "fi",
+    // Record whether this attempt starts with a config and snapshot it into a
+    // private per-attempt temp file (cp -p keeps the original mode).
     "if [ -f \"$conf\" ]; then",
+    "  snap=$(mktemp \"$dir/.hyprsunset.conf.attempt.XXXXXX\")",
     "  cp -p \"$conf\" \"$snap\"",
     "  cmp -s \"$conf\" \"$snap\"",
     "  had_conf=1",
@@ -472,16 +493,19 @@ function migrationScript(idleConf, json) {
     // Recovery copy of a custom config (skip when it is already the inert
     // profile Wick wrote, so a retry never overwrites the user's backup).
     "if [ \"$had_conf\" = 1 ] && ! grep -q 'Managed by the Omarchy shell plugin io.github.tertius.wick.' \"$conf\"; then",
-    "  cp -p \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\"",
-    "  cmp -s \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\"",
-    "  chmod 600 \"$dir/.hyprsunset.conf.bak.tmp\"",
-    "  mv -f \"$dir/.hyprsunset.conf.bak.tmp\" \"$bak\"",
+    "  bakTmp=$(mktemp \"$dir/.hyprsunset.conf.bak.XXXXXX\")",
+    "  cp -p \"$snap\" \"$bakTmp\"",
+    "  cmp -s \"$snap\" \"$bakTmp\"",
+    "  chmod 600 \"$bakTmp\"",
+    "  mv -f \"$bakTmp\" \"$bak\"",
+    "  bakTmp=\"\"",
     "fi",
     "confTmp=$(mktemp \"$HOME/.config/hypr/.wick-hyprsunset.XXXXXX\")",
     "cat > \"$confTmp\" <<'OMARCHY_WICK_CONF'",
     String(idleConf).replace(/\n$/, ""),
     "OMARCHY_WICK_CONF",
     "mv -f \"$confTmp\" \"$conf\"",
+    "confTmp=\"\"",
     "replaced=1",
     // Wait for the old hyprsunset to exit before starting the new one:
     // launching while it still holds its socket makes the new instance exit

@@ -101,7 +101,9 @@ Storage:
   (snapshot, backup, replace, restarting `hyprsunset`, or writing the schedule
   afterwards), the config this attempt started with is restored — or the file
   is removed when there was no config, never an older backup — the schedule
-  stays off, and that is saved as off. Until you enable the schedule,
+  stays off, and that is saved as off. A symlinked `hyprsunset.conf` is never
+  replaced (the schedule stays off); take-over attempts are serialized with a
+  lock file in `~/.config/omarchy/wick/`. Until you enable the schedule,
   `hyprsunset.conf` is untouched; its profiles seed the step list if
   `schedule.json` is absent.
 - The built-in `omarchy toggle nightlight`, presets, sliders, and right-click

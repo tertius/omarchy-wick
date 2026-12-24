@@ -211,14 +211,20 @@ assert.ok(writeScript.includes("chmod 600 \"$schedTmp\""))
 assert.ok(writeScript.includes("mv -f \"$schedTmp\""))
 assert.ok(takeOver.startsWith("set -euE\n"))
 assert.ok(takeOver.includes("trap rollback ERR"))
-assert.ok(takeOver.includes("snap=\"$dir/.hyprsunset.conf.this-attempt\""))
+assert.ok(takeOver.includes("exec 8>\"$lock\""))
+assert.ok(takeOver.includes("flock -w 5 8"))
+assert.ok(takeOver.includes("if [ -L \"$conf\" ]"))
+assert.ok(takeOver.includes("mktemp \"$dir/.hyprsunset.conf.attempt.XXXXXX\""))
+assert.ok(takeOver.includes("mktemp \"$dir/.hyprsunset.conf.bak.XXXXXX\""))
 assert.ok(takeOver.includes("cmp -s \"$conf\" \"$snap\""))
-assert.ok(takeOver.includes("cmp -s \"$snap\" \"$dir/.hyprsunset.conf.bak.tmp\""))
-assert.ok(takeOver.includes("mv -f \"$dir/.hyprsunset.conf.bak.tmp\" \"$bak\""))
+assert.ok(takeOver.includes("cmp -s \"$snap\" \"$bakTmp\""))
+assert.ok(takeOver.includes("mv -f \"$bakTmp\" \"$bak\""))
 assert.ok(takeOver.includes("Managed by the Omarchy shell plugin io.github.tertius.wick."))
 assert.ok(takeOver.includes("mv -f \"$confTmp\" \"$conf\""))
 assert.ok(takeOver.includes("cp -p \"$snap\" \"$restoreTmp\""))
 assert.ok(takeOver.includes("rm -f \"$conf\""))
+assert.ok(!takeOver.includes(".schedule.json.*") && !takeOver.includes(".wick-hyprsunset.*"), "no glob cleanup")
+assert.ok(takeOver.indexOf("if [ -L \"$conf\" ]") < takeOver.indexOf("flock -w 5 8"), "symlink check before lock/work")
 assert.ok(takeOver.indexOf("cmp -s \"$conf\" \"$snap\"") < takeOver.indexOf("mv -f \"$confTmp\""), "snapshot before replace")
 assert.ok(takeOver.indexOf("cmp -s \"$snap\"") < takeOver.indexOf("mv -f \"$confTmp\""), "backup before replace")
 assert.ok(takeOver.indexOf("mv -f \"$confTmp\"") < takeOver.indexOf("OMARCHY_WICK_JSON"), "conf before JSON")
@@ -277,7 +283,7 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
     { time: "20:00", temperature: 4000, dim: 80 }
   ])
   assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
-  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), ["hyprsunset.conf.bak", "schedule.json"])
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock", "hyprsunset.conf.bak", "schedule.json"])
   t.cleanup()
 }
 
@@ -330,7 +336,7 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
   assert.notStrictEqual(res.status, 0)
   assert.strictEqual(fs.readFileSync(t.conf, "utf8"), "CURRENT-CONFIG\n")
   assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "CURRENT-CONFIG\n")
-  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), ["hyprsunset.conf.bak"])
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock", "hyprsunset.conf.bak"])
   t.cleanup()
 }
 
@@ -344,7 +350,7 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
   assert.notStrictEqual(res.status, 0)
   assert.ok(!fs.existsSync(t.conf), "conf must not exist after rollback")
   assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "OLD-BACKUP\n")
-  assert.deepStrictEqual(fs.readdirSync(t.dir), ["hyprsunset.conf.bak"])
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock", "hyprsunset.conf.bak"])
   assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), [])
   t.cleanup()
 }
@@ -375,8 +381,81 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
   assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
   assert.strictEqual(fs.readFileSync(path.join(t.dir, "schedule.json"), "utf8"), "{}\n")
   assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), originalConf)
-  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), ["hyprsunset.conf.bak", "schedule.json"])
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock", "hyprsunset.conf.bak", "schedule.json"])
   assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  t.cleanup()
+}
+
+// symlinked config: refuse before changing anything (symlink and target intact)
+{
+  const t = sandbox(true, true)
+  const target = path.join(t.home, "dotfiles-hyprsunset.conf")
+  fs.writeFileSync(target, "DOTFILE-CONFIG\n")
+  fs.symlinkSync(target, t.conf)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(res.stderr.includes("symlink"), res.stderr)
+  assert.strictEqual(fs.lstatSync(t.conf).isSymbolicLink(), true)
+  assert.strictEqual(fs.readlinkSync(t.conf), target)
+  assert.strictEqual(fs.readFileSync(target, "utf8"), "DOTFILE-CONFIG\n")
+  assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
+  assert.ok(!fs.existsSync(path.join(t.dir, "hyprsunset.conf.bak")))
+  assert.deepStrictEqual(fs.readdirSync(t.dir), [])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  t.cleanup()
+}
+
+// rollback and success cleanup touch only this attempt's own temp paths
+{
+  const t = sandbox(false, false)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(t.conf, originalConf)
+  const others = [
+    path.join(t.dir, ".schedule.json.other"),
+    path.join(t.dir, ".hyprsunset.conf.attempt.other"),
+    path.join(t.dir, ".hyprsunset.conf.bak.other"),
+    path.join(path.dirname(t.conf), ".wick-hyprsunset.other"),
+    path.join(path.dirname(t.conf), ".wick-restore.other")
+  ]
+  for (const file of others) fs.writeFileSync(file, "x")
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  for (const file of others) assert.ok(fs.existsSync(file), "other attempt temp must survive: " + file)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [
+    ".hyprsunset.conf.attempt.other",
+    ".hyprsunset.conf.bak.other",
+    ".migration.lock",
+    ".schedule.json.other",
+    "hyprsunset.conf.bak"
+  ])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)).sort(), [
+    ".wick-hyprsunset.other",
+    ".wick-restore.other",
+    "hyprsunset.conf"
+  ])
+  t.cleanup()
+}
+
+// concurrent attempts are serialized by the lock (second waits, then fails cleanly)
+{
+  const t = sandbox(true, true)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(t.conf, originalConf)
+  const lock = path.join(t.dir, ".migration.lock")
+  const holder = cp.spawn("flock", ["-x", lock, "sleep", "30"], { stdio: "ignore" })
+  cp.spawnSync("sleep", ["0.3"])
+  const started = Date.now()
+  const res = t.run(takeOver)
+  const elapsed = Date.now() - started
+  holder.kill()
+  assert.notStrictEqual(res.status, 0)
+  assert.ok(elapsed >= 4500, "second attempt should wait for the lock, got " + elapsed + "ms")
+  assert.ok(res.stderr.includes("another schedule take-over"), res.stderr)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
+  assert.ok(!fs.existsSync(path.join(t.dir, "hyprsunset.conf.bak")))
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), [".migration.lock"])
   t.cleanup()
 }
 
