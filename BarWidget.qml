@@ -30,6 +30,7 @@ BarWidget {
   property bool schedulePage: false
   property bool confIdle: true
   property bool migrating: false
+  property bool scheduleStartupPending: true
   property string todayStamp: ""
 
   property bool popupOpen: false
@@ -102,7 +103,10 @@ BarWidget {
     if (!isNaN(nextTemperature)) root.temperature = root.clamp(nextTemperature, root.minTemperature, root.maxTemperature)
     if (!isNaN(nextDim)) root.dimLevel = root.clamp(nextDim, root.minDim, root.maxDim)
     root.loaded = true
-    root.applyDueStep()
+    // Only the first state read after startup may apply the schedule. Later
+    // reads come from hover/popup refresh or after a manual adjustment and
+    // must not override the user until the next scheduled transition.
+    root.applyStartupStep()
   }
 
   function apply(command) {
@@ -196,7 +200,17 @@ BarWidget {
     // edited it or restored a backup), require fresh consent: start with the
     // schedule off until the user turns it on in the Schedule page.
     if (!root.confIdle) root.scheduleEnabled = false
-    root.syncSchedule()
+    root.scheduleNextTransition()
+    root.applyStartupStep()
+  }
+
+  // Apply the active scheduled step once at startup, as soon as both the
+  // schedule and the current hyprsunset state are known.
+  function applyStartupStep() {
+    if (!root.scheduleStartupPending) return
+    if (!root.scheduleLoaded || !root.loaded) return
+    root.scheduleStartupPending = false
+    root.applyDueStep()
   }
 
   // Shell command that applies a step's temperature and dim together. Dim is
@@ -262,7 +276,9 @@ BarWidget {
     }
     var json = Model.serializeSchedule(root.scheduleEnabled, root.steps, root.location)
     root.apply(Model.scheduleWriteScript(json))
-    root.syncSchedule()
+    // Edits only re-arm the timer; the schedule is not forced onto the screen
+    // here, so a manual adjustment is not reverted when the schedule is saved.
+    root.scheduleNextTransition()
   }
 
   // Take over hyprsunset's own profile scheduler: the widget applies the
@@ -283,6 +299,22 @@ BarWidget {
   function setScheduleEnabled(enabled) {
     root.scheduleEnabled = !!enabled
     root.saveSchedule()
+    if (root.scheduleEnabled && !root.migrating) {
+      // Turning the schedule on applies the current step right away.
+      root.scheduleStartupPending = false
+      root.applyDueStep()
+    }
+  }
+
+  // Editing the step that is active right now updates the screen immediately;
+  // edits to other steps leave a manual adjustment alone.
+  function applyEditedStep(index) {
+    if (!root.scheduleEnabled || !root.scheduleLoaded || !root.loaded || root.migrating) return
+    var active = Model.activeStep(root.steps, root.location, new Date())
+    if (active && root.steps[index] && active.spec === root.steps[index].time) {
+      root.scheduleStartupPending = false
+      root.applyDueStep()
+    }
   }
 
   function commitStepTime(index, text) {
@@ -305,6 +337,7 @@ BarWidget {
     next[index].temperature = Model.clampTemperature(value)
     root.steps = next
     root.saveSchedule()
+    root.applyEditedStep(index)
   }
 
   function commitStepDim(index, value) {
@@ -315,6 +348,7 @@ BarWidget {
     next[index].dim = Model.clampGamma(value)
     root.steps = next
     root.saveSchedule()
+    root.applyEditedStep(index)
   }
 
   function addStep() {
