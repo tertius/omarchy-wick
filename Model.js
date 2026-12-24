@@ -407,6 +407,71 @@ function parseBrightness(text) {
   return result
 }
 
+// Shell lines that write the schedule JSON: private (0600 in a 0700 directory
+// — it can contain coordinates) and atomic (temp file + rename in the same
+// directory, so a crash never leaves a half-written schedule).
+function scheduleWriteLines(json) {
+  return [
+    "mkdir -p \"$HOME/.config/omarchy/wick\"",
+    "chmod 700 \"$HOME/.config/omarchy/wick\" 2>/dev/null || true",
+    "schedTmp=$(mktemp \"$HOME/.config/omarchy/wick/.schedule.json.XXXXXX\")",
+    "cat > \"$schedTmp\" <<'OMARCHY_WICK_JSON'",
+    String(json).replace(/\n$/, ""),
+    "OMARCHY_WICK_JSON",
+    "chmod 600 \"$schedTmp\"",
+    "mv -f \"$schedTmp\" \"$HOME/.config/omarchy/wick/schedule.json\""
+  ]
+}
+
+function scheduleWriteScript(json) {
+  return "set -eu\n" + scheduleWriteLines(json).join("\n")
+}
+
+// Shell script that takes over hyprsunset's profile scheduler and writes the
+// enabled schedule JSON only after that succeeds. It backs up the current
+// custom hyprsunset.conf (verified byte-for-byte) before replacing it
+// atomically, skips the backup when the file is already Wick's inert profile,
+// and restores the backup and exits non-zero when hyprsunset cannot be
+// started. Pure so the safety properties are unit-tested.
+function migrationScript(idleConf, json) {
+  var lines = [
+    "set -eu",
+    "conf=\"$HOME/.config/hypr/hyprsunset.conf\"",
+    "dir=\"$HOME/.config/omarchy/wick\"",
+    "bak=\"$dir/hyprsunset.conf.bak\"",
+    "mkdir -p \"$dir\" \"$HOME/.config/hypr\"",
+    "chmod 700 \"$dir\" 2>/dev/null || true",
+    // Back up the current custom configuration unless it is already the inert
+    // profile Wick wrote (a retry must not overwrite the user's backup).
+    "if [ -f \"$conf\" ] && ! grep -q 'Managed by the Omarchy shell plugin io.github.tertius.wick.' \"$conf\"; then",
+    "  cp -p \"$conf\" \"$dir/.hyprsunset.conf.bak.tmp\"",
+    "  cmp -s \"$conf\" \"$dir/.hyprsunset.conf.bak.tmp\"",
+    "  chmod 600 \"$dir/.hyprsunset.conf.bak.tmp\"",
+    "  mv -f \"$dir/.hyprsunset.conf.bak.tmp\" \"$bak\"",
+    "fi",
+    "confTmp=$(mktemp \"$HOME/.config/hypr/.wick-hyprsunset.XXXXXX\")",
+    "cat > \"$confTmp\" <<'OMARCHY_WICK_CONF'",
+    String(idleConf).replace(/\n$/, ""),
+    "OMARCHY_WICK_CONF",
+    "mv -f \"$confTmp\" \"$conf\"",
+    // Wait for the old hyprsunset to exit before starting the new one:
+    // launching while it still holds its socket makes the new instance exit
+    // at once (omarchy restart hyprsunset has this race too). Launch once and
+    // wait for its IPC socket instead of relaunching early, or two instances
+    // fight over the socket and leave it refusing connections.
+    "pkill -x hyprsunset 2>/dev/null || true",
+    "for _ in {1..50}; do pgrep -x hyprsunset >/dev/null 2>&1 || break; sleep 0.1; done",
+    "setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &",
+    "for _ in {1..80}; do omarchy-runs-hyprsunset && hyprctl hyprsunset temperature >/dev/null 2>&1 && break; sleep 0.1; done",
+    "if ! omarchy-runs-hyprsunset; then setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 2; fi",
+    "if ! omarchy-runs-hyprsunset || ! hyprctl hyprsunset temperature >/dev/null 2>&1; then",
+    "  if [ -f \"$bak\" ]; then restoreTmp=$(mktemp \"$HOME/.config/hypr/.wick-restore.XXXXXX\") && cp -p \"$bak\" \"$restoreTmp\" && mv -f \"$restoreTmp\" \"$conf\"; fi",
+    "  exit 1",
+    "fi"
+  ]
+  return lines.join("\n") + "\n" + scheduleWriteLines(json).join("\n")
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     MIN_TEMPERATURE: MIN_TEMPERATURE,
@@ -432,6 +497,9 @@ if (typeof module !== "undefined") {
     activeStep: activeStep,
     nextTransition: nextTransition,
     buildIdleConf: buildIdleConf,
+    scheduleWriteLines: scheduleWriteLines,
+    scheduleWriteScript: scheduleWriteScript,
+    migrationScript: migrationScript,
     parseProfiles: parseProfiles,
     isIdleConf: isIdleConf,
     parseLocation: parseLocation,

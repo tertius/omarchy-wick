@@ -87,15 +87,21 @@ The Schedule page edits the automatic day/night schedule:
 Storage:
 
 - Source of truth: `~/.config/omarchy/wick/schedule.json` (`enabled`,
-  `location: {latitude, longitude}`, `steps: [{time, temperature, dim}]`)
+  `location: {latitude, longitude}`, `steps: [{time, temperature, dim}]`).
+  It may contain your coordinates, so it is written atomically and readable
+  only by you (`0700` directory, `0600` file).
 - `~/.config/hypr/hyprsunset.conf` is set to an inert identity-only profile so
   `hyprsunset` does not run its own schedule; the widget applies steps through
   `hyprctl hyprsunset`. This happens only when you turn the **Automatic
-  schedule** on: the existing file is backed up once to
-  `~/.config/omarchy/wick/hyprsunset.conf.bak` and then replaced. Until then
-  your `hyprsunset.conf` is left untouched (its profiles seed the schedule
-  step list if `schedule.json` is absent, with the schedule starting off
-  until you enable it).
+  schedule** on: the current `hyprsunset.conf` is copied to
+  `~/.config/omarchy/wick/hyprsunset.conf.bak` (verified byte-for-byte) and
+  then replaced atomically. If the file is edited or replaced later, Wick
+  never swaps it at startup — the schedule starts off and waits for you to
+  enable it again, which backs up the new file first. If any step fails
+  (backup, replace, or restarting `hyprsunset`), the original config is
+  restored from the backup when possible, the schedule stays off, and that is
+  saved as off. Until you enable the schedule, `hyprsunset.conf` is untouched;
+  its profiles seed the step list if `schedule.json` is absent.
 - The built-in `omarchy toggle nightlight`, presets, sliders, and right-click
   keep working; manual changes hold until the next scheduled step.
 
@@ -112,7 +118,7 @@ global in `hyprsunset`, so they cover external monitors as well.
 
 - `manifest.json` — plugin manifest
 - `BarWidget.qml` — bar icon, popup, processes, state
-- `Model.js` — pure schedule, solar (NOAA sunrise equation), and DDC helpers (unit-tested)
+- `Model.js` — pure schedule, solar (NOAA sunrise equation), DDC, and shell-script helpers (unit-tested, including sandbox runs of the hyprsunset take-over script)
 - `i18n/` — translation catalogs
 - `tests/model.test.js` — `node tests/model.test.js`
 - `preview.png`, `docs/schedule.png` — screenshots

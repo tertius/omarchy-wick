@@ -190,4 +190,142 @@ assert.deepStrictEqual(Model.parseBrightness("DP-1 60\nHDMI-A-1 45\neDP-1 90\nga
   "HDMI-A-1": 45
 })
 
+// ---- schedule writes and the hyprsunset take-over script --------------------
+const fs = require("node:fs")
+const os = require("node:os")
+const path = require("node:path")
+const cp = require("node:child_process")
+
+const idleConf = Model.buildIdleConf()
+const schedJson = Model.serializeSchedule(true, [
+  { time: "07:00", temperature: 6500, dim: 100 },
+  { time: "20:00", temperature: 4000, dim: 80 }
+], { latitude: 33.52, longitude: -86.81 })
+const writeScript = Model.scheduleWriteScript(schedJson)
+const takeOver = Model.migrationScript(idleConf, schedJson)
+
+// structure: backup verified before atomic replace, JSON only after success
+assert.ok(writeScript.startsWith("set -eu\n"))
+assert.ok(writeScript.includes("chmod 700"))
+assert.ok(writeScript.includes("chmod 600 \"$schedTmp\""))
+assert.ok(writeScript.includes("mv -f \"$schedTmp\""))
+assert.ok(takeOver.startsWith("set -eu\n"))
+assert.ok(takeOver.includes("cmp -s \"$conf\" \"$dir/.hyprsunset.conf.bak.tmp\""))
+assert.ok(takeOver.includes("mv -f \"$dir/.hyprsunset.conf.bak.tmp\" \"$bak\""))
+assert.ok(takeOver.includes("Managed by the Omarchy shell plugin io.github.tertius.wick."))
+assert.ok(takeOver.includes("mv -f \"$confTmp\" \"$conf\""))
+assert.ok(takeOver.indexOf("cmp -s") < takeOver.indexOf("mv -f \"$confTmp\""), "backup before replace")
+assert.ok(takeOver.indexOf("mv -f \"$confTmp\"") < takeOver.indexOf("OMARCHY_WICK_JSON"), "conf before JSON")
+assert.ok(takeOver.indexOf("exit 1") < takeOver.indexOf("OMARCHY_WICK_JSON"), "JSON only after success check")
+assert.ok(takeOver.includes("cp -p \"$bak\" \"$restoreTmp\""))
+
+// run the real scripts against a sandbox HOME with fake hyprsunset commands
+function sandbox(hyprsunsetOk, hyprctlOk) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wick-test-"))
+  const home = path.join(root, "home")
+  const bin = path.join(root, "bin")
+  fs.mkdirSync(path.join(home, ".config/hypr"), { recursive: true })
+  fs.mkdirSync(bin, { recursive: true })
+  const fake = (name, body) => {
+    const file = path.join(bin, name)
+    fs.writeFileSync(file, "#!/bin/sh\n" + body + "\n")
+    fs.chmodSync(file, 0o755)
+  }
+  fake("omarchy-runs-hyprsunset", hyprsunsetOk ? "exit 0" : "exit 1")
+  fake("hyprctl", hyprctlOk ? "exit 0" : "exit 1")
+  fake("pkill", "exit 0")
+  fake("pgrep", "exit 1")
+  fake("uwsm-app", "exit 0")
+  fake("setsid", "\"$@\"")
+  fake("sleep", "exit 0")
+  return {
+    home,
+    conf: path.join(home, ".config/hypr/hyprsunset.conf"),
+    dir: path.join(home, ".config/omarchy/wick"),
+    run(script) {
+      return cp.spawnSync("bash", ["-c", script], {
+        env: { HOME: home, PATH: bin + ":/usr/bin:/bin" },
+        encoding: "utf8"
+      })
+    },
+    cleanup() { fs.rmSync(root, { recursive: true, force: true }) }
+  }
+}
+const mode = (file) => fs.statSync(file).mode & 0o777
+const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
+
+// success: verified backup, atomic idle conf, private JSON, no temp files left
+{
+  const t = sandbox(true, true)
+  fs.writeFileSync(t.conf, originalConf)
+  const res = t.run(takeOver)
+  assert.strictEqual(res.status, 0, res.stderr)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), idleConf)
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), originalConf)
+  assert.strictEqual(mode(path.join(t.dir, "hyprsunset.conf.bak")), 0o600)
+  assert.strictEqual(mode(t.dir), 0o700)
+  assert.strictEqual(mode(path.join(t.dir, "schedule.json")), 0o600)
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(t.dir, "schedule.json"), "utf8")).steps, [
+    { time: "07:00", temperature: 6500, dim: 100 },
+    { time: "20:00", temperature: 4000, dim: 80 }
+  ])
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  assert.deepStrictEqual(fs.readdirSync(t.dir).sort(), ["hyprsunset.conf.bak", "schedule.json"])
+  t.cleanup()
+}
+
+// failure: schedule JSON is not written, original conf restored, backup kept
+{
+  const t = sandbox(false, false)
+  fs.writeFileSync(t.conf, originalConf)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), originalConf)
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(t.conf)), ["hyprsunset.conf"])
+  t.cleanup()
+}
+
+// backup failure: abort before touching the config or writing the schedule
+{
+  const t = sandbox(true, true)
+  fs.writeFileSync(t.conf, originalConf)
+  fs.chmodSync(t.conf, 0o000)
+  const res = t.run(takeOver)
+  assert.notStrictEqual(res.status, 0)
+  fs.chmodSync(t.conf, 0o644)
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), originalConf)
+  assert.ok(!fs.existsSync(path.join(t.dir, "schedule.json")))
+  t.cleanup()
+}
+
+// retry: an existing backup is not overwritten when the conf is Wick's idle one
+{
+  const t = sandbox(true, true)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(t.conf, idleConf)
+  fs.writeFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "OLD-BACKUP\n")
+  const res = t.run(takeOver)
+  assert.strictEqual(res.status, 0, res.stderr)
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "hyprsunset.conf.bak"), "utf8"), "OLD-BACKUP\n")
+  assert.strictEqual(fs.readFileSync(t.conf, "utf8"), idleConf)
+  t.cleanup()
+}
+
+// plain schedule save: private, atomic, replaces an old world-readable file
+{
+  const t = sandbox(true, true)
+  fs.mkdirSync(t.dir, { recursive: true })
+  fs.writeFileSync(path.join(t.dir, "schedule.json"), "{}")
+  fs.chmodSync(path.join(t.dir, "schedule.json"), 0o644)
+  const res = t.run(writeScript)
+  assert.strictEqual(res.status, 0, res.stderr)
+  assert.strictEqual(mode(path.join(t.dir, "schedule.json")), 0o600)
+  assert.strictEqual(mode(t.dir), 0o700)
+  assert.strictEqual(fs.readFileSync(path.join(t.dir, "schedule.json"), "utf8").trim(), schedJson.trim())
+  assert.deepStrictEqual(fs.readdirSync(t.dir), ["schedule.json"])
+  t.cleanup()
+}
+
 console.log("model tests: all passed")

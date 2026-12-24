@@ -191,16 +191,11 @@ BarWidget {
     root.todayStamp = new Date().toDateString()
     root.scheduleLoaded = true
     root.refreshLocationTexts()
-    // A custom hyprsunset.conf with no Wick schedule yet is not consent to
-    // replace it: start with the schedule off until the user turns it on.
-    if (!root.confIdle && jsonText.trim() === "") root.scheduleEnabled = false
-    // Enabling the schedule is the explicit opt-in to let Wick manage the
-    // screen: only then is a custom hyprsunset.conf backed up and replaced by
-    // an inert profile. Without a schedule the file is left untouched.
-    if (!root.confIdle && root.scheduleEnabled && !root.migrating) {
-      root.migrateSchedule()
-      return
-    }
+    // A custom hyprsunset.conf is never replaced on load. If the schedule was
+    // saved enabled but the conf is not the inert profile Wick wrote (the user
+    // edited it or restored a backup), require fresh consent: start with the
+    // schedule off until the user turns it on in the Schedule page.
+    if (!root.confIdle) root.scheduleEnabled = false
     root.syncSchedule()
   }
 
@@ -225,7 +220,7 @@ BarWidget {
   }
 
   function applyDueStep() {
-    if (!root.scheduleEnabled || !root.scheduleLoaded || !root.loaded) return
+    if (!root.scheduleEnabled || !root.scheduleLoaded || !root.loaded || root.migrating) return
     var step = Model.activeStep(root.steps, root.location, new Date())
     if (!step) return
     var target = Math.round(step.temperature)
@@ -258,51 +253,31 @@ BarWidget {
   }
 
   function saveSchedule() {
-    if (root.scheduleEnabled && !root.confIdle && !root.migrating) {
-      // First save with the schedule on: take over hyprsunset first, then
-      // persist the JSON (migrateSchedule calls back once the conf is inert).
+    if (root.migrating) return
+    if (root.scheduleEnabled && !root.confIdle) {
+      // Turning the schedule on is the explicit consent to take over
+      // hyprsunset; the enabled JSON is written only after that succeeds.
       root.migrateSchedule()
       return
     }
     var json = Model.serializeSchedule(root.scheduleEnabled, root.steps, root.location)
-    var script = [
-      "mkdir -p \"$HOME/.config/omarchy/wick\"",
-      "cat > \"$HOME/.config/omarchy/wick/schedule.json\" <<'OMARCHY_WICK_JSON'",
-      json.replace(/\n$/, ""),
-      "OMARCHY_WICK_JSON"
-    ].join("\n")
-    root.apply(script)
+    root.apply(Model.scheduleWriteScript(json))
     root.syncSchedule()
   }
 
-  // hyprsunset's own profiles are replaced by an inert identity-only profile
-  // (after backing up the original): the widget applies the schedule itself,
-  // so daily solar shifts need no hyprsunset restarts. Restart hyprsunset once
-  // so profiles it loaded at login stop firing, then persist and apply the
-  // current step. Runs only after the user turns the schedule on.
+  // Take over hyprsunset's own profile scheduler: the widget applies the
+  // schedule itself, so daily solar shifts need no hyprsunset restarts.
+  // Safety: the current custom hyprsunset.conf is copied to a verified backup
+  // (compared byte-for-byte) and only then replaced atomically. The enabled
+  // schedule JSON is written only after hyprsunset is running with the inert
+  // profile; on failure the schedule is persisted off and the original conf
+  // is restored from the backup when possible.
   function migrateSchedule() {
+    if (root.migrating) return
     root.migrating = true
-    var lines = [
-      "mkdir -p \"$HOME/.config/omarchy/wick\" \"$HOME/.config/hypr\"",
-      "if [ -f \"$HOME/.config/hypr/hyprsunset.conf\" ] && [ ! -f \"$HOME/.config/omarchy/wick/hyprsunset.conf.bak\" ]; then cp -p \"$HOME/.config/hypr/hyprsunset.conf\" \"$HOME/.config/omarchy/wick/hyprsunset.conf.bak\"; fi",
-      "cat > \"$HOME/.config/hypr/hyprsunset.conf\" <<'OMARCHY_WICK_CONF'",
-      Model.buildIdleConf().replace(/\n$/, ""),
-      "OMARCHY_WICK_CONF",
-      // Wait for the old hyprsunset to exit before starting the new one:
-      // launching while it still holds its socket makes the new instance
-      // exit at once (omarchy restart hyprsunset has this race too). Launch
-      // once and wait for its IPC socket instead of relaunching early, or two
-      // instances fight over the socket and leave it refusing connections.
-      "pkill -x hyprsunset 2>/dev/null || true",
-      "for _ in {1..50}; do pgrep -x hyprsunset >/dev/null 2>&1 || break; sleep 0.1; done",
-      "setsid uwsm-app -- hyprsunset >/dev/null 2>&1 &",
-      "for _ in {1..80}; do omarchy-runs-hyprsunset && hyprctl hyprsunset temperature >/dev/null 2>&1 && break; sleep 0.1; done",
-      "if ! omarchy-runs-hyprsunset; then setsid uwsm-app -- hyprsunset >/dev/null 2>&1 & sleep 2; fi"
-    ]
-    root.apply(lines.join("\n"))
-    root.migrating = false
-    root.confIdle = true
-    root.saveSchedule()
+    var json = Model.serializeSchedule(true, root.steps, root.location)
+    migrateProcess.command = ["bash", "-lc", Model.migrationScript(Model.buildIdleConf(), json)]
+    migrateProcess.running = true
   }
 
   function setScheduleEnabled(enabled) {
@@ -471,6 +446,28 @@ BarWidget {
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.readSchedule(text)
+    }
+  }
+
+  Process {
+    id: migrateProcess
+    stdout: StdioCollector { waitForEnd: true }
+    stderr: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: if (text.trim() !== "") console.warn("wick: schedule take-over: " + text.trim())
+    }
+    onExited: function(exitCode) {
+      root.migrating = false
+      if (exitCode === 0) {
+        root.confIdle = true
+        root.syncSchedule()
+        return
+      }
+      // Leave the schedule off and record that, so a restart does not retry
+      // the take-over without fresh consent.
+      root.scheduleEnabled = false
+      var offJson = Model.serializeSchedule(false, root.steps, root.location)
+      root.apply(Model.scheduleWriteScript(offJson))
     }
   }
 
