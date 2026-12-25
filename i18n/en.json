@@ -2,7 +2,7 @@
   "tooltip.warm": "Night light: %1 K, dim %2%",
   "tooltip.off": "Night light off",
   "tooltip.unknown": "Night light",
-  "popup.title": "Night light",
+  "popup.title": "Wick",
   "state.on": "%1 K",
   "state.off": "Off",
   "temperature.off": "Off",
