@@ -53,5 +53,6 @@
   "schedule.step_values": "%1 · dim %2%",
   "schedule.dusk.day": "Daytime",
   "schedule.preview.start": "Preview on screen",
-  "schedule.preview.stop": "Stop preview"
+  "schedule.preview.stop": "Stop preview",
+  "schedule.preview.hint": "Editing a control previews it on screen and returns after 5 s; Preview holds the look."
 }
