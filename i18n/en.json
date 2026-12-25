@@ -49,6 +49,7 @@
   "schedule.dusk.warmth": "Sunset warmth",
   "schedule.dusk.dim": "Evening dim",
   "location.label": "Location",
-  "schedule.dusk.times": "Off %1 · Warm %2 · Sunset %3 · Settled %4",
-  "schedule.step_values": "%1 · dim %2%"
+  "schedule.dusk.times": "Off %1 · Warm %2 · Sunset %3 · Night %4",
+  "schedule.step_values": "%1 · dim %2%",
+  "schedule.dusk.day": "Daytime"
 }

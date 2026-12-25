@@ -12,7 +12,7 @@ monitors over DDC/CI — driven by Hyprland's `hyprsunset`.
 - **Temperature slider** — 1500 K to 6500 K (any value, not just 4000/6500)
 - **Dim slider** — software gamma dimming (50–100 %), independent of the panel backlight
 - **Presets** — Off, 4000 K, 3000 K, 2200 K
-- **Schedule** — a **Dusk ramp** preset (Off at sunrise, warm from 1 h before sunset, peak warmth at sunset, settled 1 h after) with just two choices (sunset warmth and evening dim), or **Custom** steps; plus a **fade duration** (0–60 min, 5-min steps, default 20 min) so scheduled transitions blend smoothly instead of jumping
+- **Schedule** — a **Dusk ramp** preset (your daytime temperature at sunrise, warm from 1 h before sunset, peak warmth at sunset, dimmer night 1 h after), or **Custom** steps; plus a **fade duration** (0–60 min, 5-min steps, default 20 min) so scheduled transitions blend smoothly instead of jumping
 - **External monitor brightness** — hardware DDC/CI brightness rows for every external monitor that answers DDC/CI (no gamma crush)
 - **Bar icon** — highlighted while the screen is warm; tooltip shows temperature and dim level; state re-read on hover so scheduled profile changes appear
 - **Mouse shortcuts** — left click opens the popup, right click toggles night light, scroll wheel steps the temperature by 250 K
@@ -59,13 +59,21 @@ The Schedule page edits the automatic day/night schedule:
 
 - **Automatic schedule** — on/off toggle; times are kept while it is off.
 - **Schedule type** — **Dusk ramp (±1 h)** or **Custom**:
-  - *Dusk ramp* fixes four solar times: **Sunrise** (Off), **1 h before sunset**
-    (warm start), **Sunset** (peak warmth), and **1 h after sunset** (settled).
-    It exposes just two sliders: **Sunset warmth** (peak temperature at
-    sunset, 1500–5000 K, default 2600 K; the start temperature is halfway
-    between Off and the peak, e.g. 4600 K for a 2600 K peak) and **Evening
-    dim** (dim at 1 h after sunset, 50–100 %, default 80 %). The times follow
-    your coordinates; set coordinates for the solar steps to resolve.
+  - *Dusk ramp* fixes four solar times: **Sunrise** (daytime temperature),
+    **1 h before sunset** (warm start), **Sunset** (peak warmth), and
+    **1 h after sunset** (night dim). It exposes three controls, each with a
+    slider and an editable numeric box:
+    - **Daytime** (1500–6500 K, default 6500 K = Off) — what sunrise resets to
+      instead of always returning to the OS default; values below 6000 K give
+      a warm daytime tint.
+    - **Sunset warmth** (1500–5000 K, default 2600 K) — peak temperature at
+      sunset, with one-click preset chips **4300 / 3600 / 3000 / 2600 K**; the
+      start temperature is halfway between the daytime temperature and the
+      peak (e.g. 4600 K for a 6500 K day and a 2600 K peak).
+    - **Evening dim** (50–100 %, default 80 %) — dim level from 1 h after
+      sunset.
+    The times follow your coordinates; set coordinates for the solar steps to
+    resolve.
   - *Custom* gives compact step rows (time, temperature, dim); tap a row to
     expand its editor. A time is a clock time (`HH:MM`) or a solar event:
     `sunrise`, `sunset`, or an offset in minutes such as `sunset+30` or

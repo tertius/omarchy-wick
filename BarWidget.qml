@@ -33,6 +33,7 @@ BarWidget {
   property int selectedStep: 0
   property real duskPeakDraft: 2600
   property real duskDimDraft: 80
+  property real duskDayDraft: 6500
   property bool fading: false
   property real fadeStartMs: 0
   property int fadeDurationMs: 1
@@ -131,6 +132,7 @@ BarWidget {
   }
 
   function syncDuskDrafts() {
+    root.duskDayDraft = root.duskValue("sunrise", "temperature", Model.MAX_TEMPERATURE)
     root.duskPeakDraft = root.duskValue("sunset", "temperature", Model.DUSK_DEFAULT_PEAK)
     root.duskDimDraft = root.duskValue("sunset+60", "dim", Model.DUSK_DEFAULT_DIM)
   }
@@ -453,12 +455,22 @@ BarWidget {
     }
   }
 
-  // Dusk ramp only exposes two choices: peak warmth at sunset and the evening
-  // dim; the start temperature is halfway between Off and the peak.
+  // Dusk ramp choices: daytime temperature at sunrise, peak warmth at sunset,
+  // and the evening dim; the start temperature is halfway between daytime and
+  // the peak.
+  function commitDuskDay(value) {
+    var day = Math.round(root.clamp(Number(value) || Model.MAX_TEMPERATURE, 1500, 6500))
+    if (day >= Model.OFF_FROM) day = Model.MAX_TEMPERATURE
+    root.duskDayDraft = day
+    root.steps = Model.duskSteps(root.duskPeakDraft, root.duskDimDraft, day)
+    root.saveSchedule()
+    root.applyIfActiveIn(["sunrise"])
+  }
+
   function commitDuskPeak(value) {
     var peak = Math.round(root.clamp(Number(value) || Model.DUSK_DEFAULT_PEAK, 1500, 5000))
     root.duskPeakDraft = peak
-    root.steps = Model.duskSteps(peak, root.duskDimDraft)
+    root.steps = Model.duskSteps(peak, root.duskDimDraft, root.duskDayDraft)
     root.saveSchedule()
     root.applyIfActiveIn(["sunset-60", "sunset", "sunset+60"])
   }
@@ -466,7 +478,7 @@ BarWidget {
   function commitDuskDim(value) {
     var dim = Math.round(Model.clampGamma(value))
     root.duskDimDraft = dim
-    root.steps = Model.duskSteps(root.duskPeakDraft, dim)
+    root.steps = Model.duskSteps(root.duskPeakDraft, dim, root.duskDayDraft)
     root.saveSchedule()
     root.applyIfActiveIn(["sunset+60"])
   }
@@ -1115,12 +1127,76 @@ BarWidget {
 
           Item {
             width: parent.width
-            height: Math.max(warmthCaption.implicitHeight, warmthValue.implicitHeight)
+            height: Math.max(dayCaption.implicitHeight, dayFieldRow.implicitHeight)
+
+            Text {
+              id: dayCaption
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: strings.t("schedule.dusk.day")
+              color: Qt.darker(Commons.Color.popups.text, 1.5)
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+            }
+
+            Row {
+              id: dayFieldRow
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(3)
+
+              TextField {
+                id: dayInput
+                width: Style.space(56)
+                horizontalAlignment: TextInput.AlignRight
+                selectByMouse: true
+                foreground: Commons.Color.popups.text
+                validator: IntValidator { bottom: 1500; top: 6500 }
+                text: String(Math.round(root.duskDayDraft))
+                onEditingFinished: {
+                  var value = parseInt(text, 10)
+                  if (!isNaN(value)) root.commitDuskDay(value)
+                  text = Qt.binding(function() { return String(Math.round(root.duskDayDraft)) })
+                }
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "K"
+                color: Qt.darker(Commons.Color.popups.text, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+            }
+          }
+
+          PanelSlider {
+            bar: root.bar
+            width: parent.width
+            minimum: 1500
+            maximum: 6500
+            step: 100
+            integer: true
+            value: root.duskDayDraft
+            onMoved: function(value) { root.duskDayDraft = Math.round(value) }
+            onReleased: function(value) { root.commitDuskDay(Math.round(value)) }
+          }
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(2)
+
+          Item {
+            width: parent.width
+            height: Math.max(warmthCaption.implicitHeight, warmthFieldRow.implicitHeight)
 
             Text {
               id: warmthCaption
               anchors.left: parent.left
-              anchors.bottom: parent.bottom
+              anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: strings.t("schedule.dusk.warmth")
               color: Qt.darker(Commons.Color.popups.text, 1.5)
@@ -1128,15 +1204,35 @@ BarWidget {
               font.pixelSize: Style.font.caption
             }
 
-            Text {
-              id: warmthValue
+            Row {
+              id: warmthFieldRow
               anchors.right: parent.right
-              anchors.baseline: warmthCaption.baseline
-              textFormat: Text.PlainText
-              text: root.temperatureLabel(root.duskPeakDraft)
-              color: Qt.darker(Commons.Color.popups.text, 1.5)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(3)
+
+              TextField {
+                id: warmthInput
+                width: Style.space(56)
+                horizontalAlignment: TextInput.AlignRight
+                selectByMouse: true
+                foreground: Commons.Color.popups.text
+                validator: IntValidator { bottom: 1500; top: 5000 }
+                text: String(Math.round(root.duskPeakDraft))
+                onEditingFinished: {
+                  var value = parseInt(text, 10)
+                  if (!isNaN(value)) root.commitDuskPeak(value)
+                  text = Qt.binding(function() { return String(Math.round(root.duskPeakDraft)) })
+                }
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "K"
+                color: Qt.darker(Commons.Color.popups.text, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
             }
           }
 
@@ -1151,6 +1247,43 @@ BarWidget {
             onMoved: function(value) { root.duskPeakDraft = Math.round(value) }
             onReleased: function(value) { root.commitDuskPeak(Math.round(value)) }
           }
+
+          Row {
+            id: warmthPresets
+            width: parent.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: Model.DUSK_WARMTH_PRESETS
+
+              delegate: Rectangle {
+                id: presetChip
+                required property var modelData
+                readonly property bool active: Math.round(root.duskPeakDraft) === presetChip.modelData
+                width: (warmthPresets.width - Style.space(4) * (Model.DUSK_WARMTH_PRESETS.length - 1)) / Model.DUSK_WARMTH_PRESETS.length
+                height: Style.space(24)
+                radius: height / 2
+                color: presetChip.active ? Style.selectedAccentFill : "transparent"
+                border.width: 1
+                border.color: presetChip.active ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.8)
+
+                Text {
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: presetChip.modelData + " K"
+                  color: presetChip.active ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.3)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: root.commitDuskPeak(presetChip.modelData)
+                }
+              }
+            }
+          }
         }
 
         Column {
@@ -1159,12 +1292,12 @@ BarWidget {
 
           Item {
             width: parent.width
-            height: Math.max(dimCaption.implicitHeight, eveningDimValue.implicitHeight)
+            height: Math.max(dimCaption.implicitHeight, eveningDimRow.implicitHeight)
 
             Text {
               id: dimCaption
               anchors.left: parent.left
-              anchors.bottom: parent.bottom
+              anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
               text: strings.t("schedule.dusk.dim")
               color: Qt.darker(Commons.Color.popups.text, 1.5)
@@ -1172,15 +1305,35 @@ BarWidget {
               font.pixelSize: Style.font.caption
             }
 
-            Text {
-              id: eveningDimValue
+            Row {
+              id: eveningDimRow
               anchors.right: parent.right
-              anchors.baseline: dimCaption.baseline
-              textFormat: Text.PlainText
-              text: strings.t("dim.value").arg(Math.round(root.duskDimDraft))
-              color: Qt.darker(Commons.Color.popups.text, 1.5)
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(3)
+
+              TextField {
+                id: eveningDimInput
+                width: Style.space(56)
+                horizontalAlignment: TextInput.AlignRight
+                selectByMouse: true
+                foreground: Commons.Color.popups.text
+                validator: IntValidator { bottom: root.minDim; top: root.maxDim }
+                text: String(Math.round(root.duskDimDraft))
+                onEditingFinished: {
+                  var value = parseInt(text, 10)
+                  if (!isNaN(value)) root.commitDuskDim(value)
+                  text = Qt.binding(function() { return String(Math.round(root.duskDimDraft)) })
+                }
+              }
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                text: "%"
+                color: Qt.darker(Commons.Color.popups.text, 1.5)
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
             }
           }
 

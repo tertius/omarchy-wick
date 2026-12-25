@@ -17,6 +17,7 @@ var PRESET_DUSK = "dusk"
 var PRESET_CUSTOM = "custom"
 var DUSK_DEFAULT_PEAK = 2600
 var DUSK_DEFAULT_DIM = 80
+var DUSK_WARMTH_PRESETS = [4300, 3600, 3000, 2600]
 var DUSK_TIMES = ["sunrise", "sunset-60", "sunset", "sunset+60"]
 
 var DEFAULT_STEPS = [
@@ -120,20 +121,27 @@ function fadeSample(fromTemperature, fromDim, toTemperature, toDim, progress) {
   }
 }
 
-// Three-point dusk ramp around sunset, plus a sunrise reset back to daylight:
-// warm start an hour before sunset, peak warmth at sunset, settled (dimmer)
-// night an hour after. Only the peak temperature and evening dim are choices;
-// the start temperature is halfway between Off and the peak.
-function duskSteps(peakTemperature, endDim) {
+// Three-point dusk ramp around sunset, plus a sunrise reset back to the
+// daytime temperature: warm start an hour before sunset, peak warmth at
+// sunset, settled (dimmer) night an hour after. Choices are the daytime
+// temperature (MAX_TEMPERATURE / Off by default), the peak temperature at
+// sunset, and the evening dim; the start temperature is halfway between the
+// daytime temperature and the peak.
+function duskSteps(peakTemperature, endDim, dayTemperature) {
   var peak = Number(peakTemperature)
   if (!isFinite(peak)) peak = DUSK_DEFAULT_PEAK
   peak = clampTemperature(peak)
   if (peak >= OFF_FROM) peak = OFF_FROM - 100
   peak = Math.round(peak / 100) * 100
   var dim = endDim === undefined || endDim === null ? DUSK_DEFAULT_DIM : clampGamma(endDim)
-  var start = Math.round(((MAX_TEMPERATURE + peak) / 2) / 100) * 100
+  var day = dayTemperature === undefined || dayTemperature === null
+    ? MAX_TEMPERATURE
+    : clampTemperature(dayTemperature)
+  if (day >= OFF_FROM) day = MAX_TEMPERATURE
+  day = Math.round(day / 100) * 100
+  var start = Math.round(((day + peak) / 2) / 100) * 100
   return [
-    { time: "sunrise", temperature: MAX_TEMPERATURE, dim: MAX_GAMMA },
+    { time: "sunrise", temperature: day, dim: MAX_GAMMA },
     { time: "sunset-60", temperature: start, dim: MAX_GAMMA },
     { time: "sunset", temperature: peak, dim: MAX_GAMMA },
     { time: "sunset+60", temperature: peak, dim: dim }
@@ -653,6 +661,7 @@ if (typeof module !== "undefined") {
     PRESET_CUSTOM: PRESET_CUSTOM,
     DUSK_DEFAULT_PEAK: DUSK_DEFAULT_PEAK,
     DUSK_DEFAULT_DIM: DUSK_DEFAULT_DIM,
+    DUSK_WARMTH_PRESETS: DUSK_WARMTH_PRESETS,
     DUSK_TIMES: DUSK_TIMES,
     clampTemperature: clampTemperature,
     clampGamma: clampGamma,

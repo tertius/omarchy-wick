@@ -218,6 +218,19 @@ assert.deepStrictEqual(Model.duskSteps(3200, 65), [
 ])
 assert.strictEqual(Model.duskSteps(9000, 5)[2].temperature, 5900)
 assert.strictEqual(Model.duskSteps(9000, 5)[3].dim, 50)
+
+// Daytime temperature drives the sunrise reset and the start of the ramp.
+assert.deepStrictEqual(Model.duskSteps(2600, 80, 5500), [
+  { time: "sunrise", temperature: 5500, dim: 100 },
+  { time: "sunset-60", temperature: 4100, dim: 100 },
+  { time: "sunset", temperature: 2600, dim: 100 },
+  { time: "sunset+60", temperature: 2600, dim: 80 }
+])
+assert.strictEqual(Model.duskSteps(2600, 80, 5900)[0].temperature, 5900)
+assert.strictEqual(Model.duskSteps(2600, 80, 5900)[1].temperature, 4300)
+assert.strictEqual(Model.duskSteps(2600, 80, 6200)[0].temperature, 6500)
+assert.strictEqual(Model.duskSteps(2600, 80, 6500)[1].temperature, 4600)
+assert.deepStrictEqual(Model.DUSK_WARMTH_PRESETS, [4300, 3600, 3000, 2600])
 // dusk preset fixes the four solar times while keeping stored values for them
 const duskParsed = Model.parseSchedule(JSON.stringify({
   preset: "dusk",
