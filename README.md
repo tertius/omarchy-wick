@@ -74,6 +74,10 @@ The Schedule page edits the automatic day/night schedule:
       sunset.
     The times follow your coordinates; set coordinates for the solar steps to
     resolve.
+    **Preview on screen** applies the control you are editing to the display
+    for a look (Sunset warmth by default; dragging or typing Daytime/Evening
+    dim previews that instead). **Stop preview**, leaving the Schedule page, or
+    closing the popup restores the scheduled state.
   - *Custom* gives compact step rows (time, temperature, dim); tap a row to
     expand its editor. A time is a clock time (`HH:MM`) or a solar event:
     `sunrise`, `sunset`, or an offset in minutes such as `sunset+30` or

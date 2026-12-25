@@ -34,6 +34,11 @@ BarWidget {
   property real duskPeakDraft: 2600
   property real duskDimDraft: 80
   property real duskDayDraft: 6500
+  property bool previewing: false
+  property string previewKind: "warmth"
+  property bool previewPrevWarm: false
+  property int previewPrevTemperature: 6500
+  property int previewPrevDim: 100
   property bool fading: false
   property real fadeStartMs: 0
   property int fadeDurationMs: 1
@@ -105,7 +110,10 @@ BarWidget {
     }
   }
 
-  function close() { root.popupOpen = false }
+  function close() {
+    root.stopPreview()
+    root.popupOpen = false
+  }
 
   function clamp(value, min, max) {
     return Math.max(min, Math.min(max, value))
@@ -429,6 +437,7 @@ BarWidget {
   function setSchedulePreset(preset) {
     var next = preset === "dusk" ? "dusk" : "custom"
     if (next === root.schedulePreset) return
+    root.stopPreview()
     root.cancelFade()
     root.schedulePreset = next
     root.selectedStep = 0
@@ -481,6 +490,59 @@ BarWidget {
     root.steps = Model.duskSteps(root.duskPeakDraft, dim, root.duskDayDraft)
     root.saveSchedule()
     root.applyIfActiveIn(["sunset+60"])
+  }
+
+  // ---- temporary on-screen preview while editing the dusk controls -------
+
+  function previewState() {
+    if (!root.previewing || !root.loaded) return
+    var temp = Math.round(root.duskPeakDraft)
+    var dim = Model.MAX_GAMMA
+    if (root.previewKind === "day") {
+      temp = Math.round(root.duskDayDraft)
+      dim = Model.MAX_GAMMA
+    } else if (root.previewKind === "dim") {
+      temp = Math.round(root.duskPeakDraft)
+      dim = Math.round(root.duskDimDraft)
+    }
+    root.cancelFade()
+    root.temperature = temp >= Model.OFF_FROM ? root.maxTemperature : temp
+    root.dimLevel = dim
+    root.apply(root.stateCommand(temp, dim))
+  }
+
+  function markPreview(kind) {
+    root.previewKind = kind
+    root.previewState()
+  }
+
+  function startPreview() {
+    if (!root.loaded || root.previewing) return
+    root.previewPrevWarm = root.warm
+    root.previewPrevTemperature = Math.round(root.temperature)
+    root.previewPrevDim = Math.round(root.dimLevel)
+    root.previewing = true
+    root.previewKind = "warmth"
+    root.previewState()
+  }
+
+  function stopPreview() {
+    if (!root.previewing) return
+    root.previewing = false
+    if (root.scheduleEnabled && root.scheduleLoaded && root.loaded && !root.migrating) {
+      root.applyDueStep()
+    } else if (root.loaded) {
+      const temp = root.previewPrevWarm ? root.previewPrevTemperature : root.maxTemperature
+      const dim = root.previewPrevDim
+      root.temperature = root.previewPrevWarm ? Math.round(temp) : root.maxTemperature
+      root.dimLevel = dim
+      root.apply(root.stateCommand(temp, dim))
+    }
+  }
+
+  function togglePreview() {
+    if (root.previewing) root.stopPreview()
+    else root.startPreview()
   }
 
   // Editing the step that is active right now updates the screen immediately;
@@ -617,7 +679,7 @@ BarWidget {
       root.todayStamp = new Date().toDateString()
       root.refresh()
       root.probeBrightness()
-    }
+    } else root.stopPreview()
   }
   Component.onCompleted: {
     root.refresh()
@@ -990,7 +1052,10 @@ BarWidget {
           text: strings.t("schedule.back")
           bordered: true
           foreground: Commons.Color.popups.text
-          onClicked: root.schedulePage = false
+          onClicked: {
+            root.stopPreview()
+            root.schedulePage = false
+          }
         }
 
         Text {
@@ -1158,6 +1223,7 @@ BarWidget {
                   var value = parseInt(text, 10)
                   if (!isNaN(value)) root.commitDuskDay(value)
                   text = Qt.binding(function() { return String(Math.round(root.duskDayDraft)) })
+                  root.markPreview("day")
                 }
               }
 
@@ -1181,7 +1247,7 @@ BarWidget {
             integer: true
             value: root.duskDayDraft
             onMoved: function(value) { root.duskDayDraft = Math.round(value) }
-            onReleased: function(value) { root.commitDuskDay(Math.round(value)) }
+            onReleased: function(value) { root.commitDuskDay(Math.round(value)); root.markPreview("day") }
           }
         }
 
@@ -1222,6 +1288,7 @@ BarWidget {
                   var value = parseInt(text, 10)
                   if (!isNaN(value)) root.commitDuskPeak(value)
                   text = Qt.binding(function() { return String(Math.round(root.duskPeakDraft)) })
+                  root.markPreview("warmth")
                 }
               }
 
@@ -1245,7 +1312,7 @@ BarWidget {
             integer: true
             value: root.duskPeakDraft
             onMoved: function(value) { root.duskPeakDraft = Math.round(value) }
-            onReleased: function(value) { root.commitDuskPeak(Math.round(value)) }
+            onReleased: function(value) { root.commitDuskPeak(Math.round(value)); root.markPreview("warmth") }
           }
 
           Row {
@@ -1279,7 +1346,10 @@ BarWidget {
                 MouseArea {
                   anchors.fill: parent
                   cursorShape: Qt.PointingHandCursor
-                  onClicked: root.commitDuskPeak(presetChip.modelData)
+                  onClicked: {
+                    root.commitDuskPeak(presetChip.modelData)
+                    root.markPreview("warmth")
+                  }
                 }
               }
             }
@@ -1323,6 +1393,7 @@ BarWidget {
                   var value = parseInt(text, 10)
                   if (!isNaN(value)) root.commitDuskDim(value)
                   text = Qt.binding(function() { return String(Math.round(root.duskDimDraft)) })
+                  root.markPreview("dim")
                 }
               }
 
@@ -1346,8 +1417,18 @@ BarWidget {
             integer: true
             value: root.duskDimDraft
             onMoved: function(value) { root.duskDimDraft = Math.round(value) }
-            onReleased: function(value) { root.commitDuskDim(Math.round(value)) }
+            onReleased: function(value) { root.commitDuskDim(Math.round(value)); root.markPreview("dim") }
           }
+        }
+
+        Button {
+          width: parent.width
+          text: root.previewing ? strings.t("schedule.preview.stop") : strings.t("schedule.preview.start")
+          bordered: true
+          selected: root.previewing
+          foreground: root.previewing ? Commons.Color.accent : Commons.Color.popups.text
+          enabled: root.loaded
+          onClicked: root.togglePreview()
         }
 
         // Dusk timeline: daylight → warm start → sunset → settled night.
