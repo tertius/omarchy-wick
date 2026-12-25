@@ -678,3 +678,22 @@ const originalConf = "profile {\n    time = 20:00\n    temperature = 4000\n}\n"
 }
 
 console.log("model tests: all passed")
+
+// Location labels and Nominatim results.
+assert.deepStrictEqual(Model.parseLocation({ latitude: 33.52, longitude: -86.81, label: "Birmingham, Alabama" }), { latitude: 33.52, longitude: -86.81, label: "Birmingham, Alabama" })
+assert.deepStrictEqual(Model.parseLocation({ latitude: 33.52, longitude: -86.81, label: "  " }), { latitude: 33.52, longitude: -86.81 })
+assert.deepStrictEqual(Model.parseLocation({ latitude: 91, longitude: 0 }), null)
+assert.deepStrictEqual(Model.parseGeocodeResults(JSON.stringify([
+  { display_name: "Birmingham, Jefferson County, Alabama, United States", lat: "33.52066", lon: "-86.80249" },
+  { display_name: "Bad", lat: "999", lon: "0" },
+  { display_name: "Birmingham, West Midlands, England, United Kingdom", lat: "52.47972", lon: "-1.90269" },
+  { name: "No coords" }
+])), [
+  { label: "Birmingham, Jefferson County, Alabama, United States", latitude: 33.52066, longitude: -86.80249 },
+  { label: "Birmingham, West Midlands, England, United Kingdom", latitude: 52.47972, longitude: -1.90269 }
+])
+assert.deepStrictEqual(Model.parseGeocodeResults("not json"), [])
+assert.deepStrictEqual(Model.parseGeocodeResults(""), [])
+assert.deepStrictEqual(Model.DUSK_DAY_PRESETS, [4500, 5000, 5500, 6500])
+const labeled = Model.serializeSchedule(true, Model.parseSchedule("", "").steps, { latitude: 33.52, longitude: -86.81, label: "Birmingham, AL" }, "custom", 20)
+assert.strictEqual(Model.parseSchedule(labeled, "").location.label, "Birmingham, AL")

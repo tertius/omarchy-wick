@@ -18,6 +18,7 @@ var PRESET_CUSTOM = "custom"
 var DUSK_DEFAULT_PEAK = 2600
 var DUSK_DEFAULT_DIM = 80
 var DUSK_WARMTH_PRESETS = [2600, 3000, 3600, 4300]
+var DUSK_DAY_PRESETS = [4500, 5000, 5500, 6500]
 var DUSK_TIMES = ["sunrise", "sunset-60", "sunset", "sunset+60"]
 
 var DEFAULT_STEPS = [
@@ -360,7 +361,29 @@ function parseLocation(value) {
   var lat = Number(value.latitude)
   var lon = Number(value.longitude)
   if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null
-  return { latitude: lat, longitude: lon }
+  var label = typeof value.label === "string" ? value.label.trim() : ""
+  var location = { latitude: lat, longitude: lon }
+  if (label.length > 0) location.label = label
+  return location
+}
+
+// Nominatim search results -> up to four valid places with a display label.
+function parseGeocodeResults(text) {
+  var results = []
+  try {
+    var data = JSON.parse(String(text || ""))
+    if (!Array.isArray(data)) return results
+    for (var i = 0; i < data.length && results.length < 4; i++) {
+      var item = data[i] || {}
+      var lat = Number(item.lat)
+      var lon = Number(item.lon)
+      if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue
+      var label = String(item.display_name || item.name || "").trim()
+      if (label.length === 0) continue
+      results.push({ label: label, latitude: lat, longitude: lon })
+    }
+  } catch (e) {}
+  return results
 }
 
 // Schedule source of truth is schedule.json; when it is missing or broken the
@@ -415,10 +438,15 @@ function serializeSchedule(enabled, steps, location, preset, fadeMinutes) {
     })
   }
   var loc = parseLocation(location)
+  var locationPayload = null
+  if (loc) {
+    locationPayload = { latitude: loc.latitude, longitude: loc.longitude }
+    if (loc.label) locationPayload.label = loc.label
+  }
   var payload = {
     version: 2,
     enabled: !!enabled,
-    location: loc ? { latitude: loc.latitude, longitude: loc.longitude } : null,
+    location: locationPayload,
     preset: preset === PRESET_DUSK ? PRESET_DUSK : PRESET_CUSTOM,
     fadeMinutes: clampFade(fadeMinutes === undefined || fadeMinutes === null ? FADE_DEFAULT : fadeMinutes),
     steps: clean
@@ -662,6 +690,7 @@ if (typeof module !== "undefined") {
     DUSK_DEFAULT_PEAK: DUSK_DEFAULT_PEAK,
     DUSK_DEFAULT_DIM: DUSK_DEFAULT_DIM,
     DUSK_WARMTH_PRESETS: DUSK_WARMTH_PRESETS,
+    DUSK_DAY_PRESETS: DUSK_DAY_PRESETS,
     DUSK_TIMES: DUSK_TIMES,
     clampTemperature: clampTemperature,
     clampGamma: clampGamma,
@@ -691,6 +720,7 @@ if (typeof module !== "undefined") {
     parseProfiles: parseProfiles,
     isIdleConf: isIdleConf,
     parseLocation: parseLocation,
+    parseGeocodeResults: parseGeocodeResults,
     parseSchedule: parseSchedule,
     serializeSchedule: serializeSchedule,
     sortSteps: sortSteps,

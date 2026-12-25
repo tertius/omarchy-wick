@@ -65,15 +65,19 @@ The Schedule page edits the automatic day/night schedule:
     slider and an editable numeric box:
     - **Daytime** (1500–6500 K, default 6500 K = Off) — what sunrise resets to
       instead of always returning to the OS default; values below 6000 K give
-      a warm daytime tint.
+      a warm daytime tint, with preset chips **4500 / 5000 / 5500 K / Off**.
     - **Sunset warmth** (1500–5000 K, default 2600 K) — peak temperature at
       sunset, with one-click preset chips **2600 / 3000 / 3600 / 4300 K** (increasing left to right, matching the slider); the
       start temperature is halfway between the daytime temperature and the
       peak (e.g. 4600 K for a 6500 K day and a 2600 K peak).
     - **Evening dim** (50–100 %, default 80 %) — dim level from 1 h after
       sunset.
-    The times follow your coordinates; set coordinates for the solar steps to
-    resolve.
+    The times follow your location: type a city, region, or postcode and
+    press **Look up** (or Enter), then pick one of up to four matching
+    places. Only the search text is sent to OpenStreetMap Nominatim, and only
+    when you ask; nothing is queried in the background. Typing `lat, lon`
+    (e.g. `33.52, -86.81`) sets coordinates directly without a network call.
+    The resolved sunrise/sunset times appear below the field.
     **Live preview**: dragging or typing Daytime, Sunset warmth, or Evening
     dim shows that look on the display immediately; three seconds after the
     last change it returns to the scheduled state (or the previous manual
@@ -83,11 +87,11 @@ The Schedule page edits the automatic day/night schedule:
 Storage:
 
 - Source of truth: `~/.config/omarchy/wick/schedule.json` (`enabled`,
-  `location: {latitude, longitude}`, `preset: "dusk"|"custom"`,
+  `location: {latitude, longitude, label?}`, `preset: "dusk"|"custom"`,
   `fadeMinutes`, `steps: [{time, temperature, dim}]`; version 1 files without
   `preset`/`fadeMinutes` load as `custom` with a 20-minute fade).
-  It may contain your coordinates, so it is written atomically and readable
-  only by you (`0700` directory, `0600` file).
+  It may contain your location label and coordinates, so it is written
+  atomically and readable only by you (`0700` directory, `0600` file).
 - `~/.config/hypr/hyprsunset.conf` is set to an inert identity-only profile so
   `hyprsunset` does not run its own schedule; the widget applies steps through
   `hyprctl hyprsunset`. This happens only when you turn the **Automatic

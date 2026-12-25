@@ -34,6 +34,9 @@ BarWidget {
   property real duskPeakDraft: 2600
   property real duskDimDraft: 80
   property real duskDayDraft: 6500
+  property var geocodeResults: []
+  property bool geocoding: false
+  property string geocodeError: ""
   property bool previewing: false
   property string previewKind: "warmth"
   property bool previewPrevWarm: false
@@ -94,6 +97,12 @@ BarWidget {
     var times = Model.sunTimes(new Date(), root.location.latitude, root.location.longitude)
     if (!times || times.sunrise === null || times.sunset === null) return strings.t("location.polar")
     return strings.t("location.sun").arg(Model.formatMinutes(times.sunrise)).arg(Model.formatMinutes(times.sunset))
+  }
+
+  readonly property string locationCaption: {
+    if (!root.location) return strings.t("location.empty")
+    var coords = Number(root.location.latitude).toFixed(2) + ", " + Number(root.location.longitude).toFixed(2)
+    return root.location.label ? root.location.label + " · " + coords : coords
   }
 
   readonly property var duskTimes: {
@@ -235,8 +244,10 @@ BarWidget {
   }
 
   function refreshLocationTexts() {
-    latField.text = root.location ? String(root.location.latitude) : ""
-    lonField.text = root.location ? String(root.location.longitude) : ""
+    cityField.text = root.location && root.location.label ? root.location.label : ""
+    cityField.cursorPosition = 0
+    root.geocodeResults = []
+    root.geocodeError = ""
   }
 
   function readSchedule(text) {
@@ -642,34 +653,61 @@ BarWidget {
     root.saveSchedule()
   }
 
-  // Both coordinate fields are committed together: empty clears the location,
-  // a single filled field waits for the other, and a full invalid pair is
-  // rejected so the fields can be reset to the last good coordinates.
-  function commitLocation(latText, lonText) {
-    var latRaw = String(latText === undefined || latText === null ? "" : latText).trim()
-    var lonRaw = String(lonText === undefined || lonText === null ? "" : lonText).trim()
-    if (latRaw === "" && lonRaw === "") {
-      if (root.location !== null) root.setLocation(null)
-      return true
-    }
-    var latitude = Number(latRaw)
-    var longitude = Number(lonRaw)
-    if (latRaw === "" || lonRaw === "" || !isFinite(latitude) || !isFinite(longitude)
-        || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return false
-    if (root.location && Number(root.location.latitude) === latitude && Number(root.location.longitude) === longitude) return true
-    root.setLocation({ latitude: latitude, longitude: longitude })
-    return true
-  }
-
-  function handleLocationEdited() {
-    var latRaw = String(latField.text || "").trim()
-    var lonRaw = String(lonField.text || "").trim()
-    if (latRaw === "" && lonRaw === "") {
-      if (root.location !== null) root.setLocation(null)
+  // City / postcode lookup via OpenStreetMap Nominatim (only on explicit
+  // request). Typing "lat, lon" sets coordinates directly without a network
+  // call.
+  function lookupCity() {
+    if (root.geocoding) return
+    var query = String(cityField.text || "").trim()
+    root.geocodeResults = []
+    root.geocodeError = ""
+    if (query === "") {
+      root.geocodeError = strings.t("location.query_empty")
       return
     }
-    if (latRaw === "" || lonRaw === "") return
-    if (!root.commitLocation(latRaw, lonRaw)) root.refreshLocationTexts()
+    var pair = query.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/)
+    if (pair) {
+      const lat = Number(pair[1])
+      const lon = Number(pair[2])
+      if (isFinite(lat) && isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+        cityField.text = lat.toFixed(2) + ", " + lon.toFixed(2)
+        root.setLocation({ latitude: lat, longitude: lon })
+        return
+      }
+      root.geocodeError = strings.t("location.lookup_none")
+      return
+    }
+    root.geocoding = true
+    geocodeProcess.command = [
+      "curl", "-fsSL", "--max-time", "10",
+      "-A", "Wick-Omarchy-Plugin/1.0 (https://github.com/tertius/omarchy-wick)",
+      "--get", "https://nominatim.openstreetmap.org/search",
+      "--data-urlencode", "q=" + query,
+      "--data-urlencode", "format=jsonv2",
+      "--data-urlencode", "limit=4"
+    ]
+    geocodeProcess.running = true
+  }
+
+  function handleGeocode(exitCode, text) {
+    root.geocoding = false
+    if (exitCode !== 0) {
+      root.geocodeResults = []
+      root.geocodeError = strings.t("location.lookup_failed")
+      return
+    }
+    var results = Model.parseGeocodeResults(text)
+    root.geocodeResults = results
+    root.geocodeError = results.length === 0 ? strings.t("location.lookup_none") : ""
+  }
+
+  function applyGeocodeResult(result) {
+    if (!result) return
+    root.geocodeResults = []
+    root.geocodeError = ""
+    cityField.text = result.label
+    cityField.cursorPosition = 0
+    root.setLocation({ latitude: result.latitude, longitude: result.longitude, label: result.label })
   }
 
   // ---- external monitors (DDC/CI) ---------------------------------------
@@ -757,6 +795,13 @@ BarWidget {
       waitForEnd: true
       onStreamFinished: root.readSchedule(text)
     }
+  }
+
+  Process {
+    id: geocodeProcess
+    running: false
+    stdout: StdioCollector { id: geocodeOut; waitForEnd: true }
+    onExited: function(exitCode) { root.handleGeocode(exitCode, geocodeOut.text) }
   }
 
   Process {
@@ -1284,6 +1329,47 @@ BarWidget {
             }
             onReleased: function(value) { root.commitDuskDay(Math.round(value)); root.markPreview("day") }
           }
+
+          Row {
+            id: dayPresets
+            width: parent.width
+            spacing: Style.space(4)
+
+            Repeater {
+              model: Model.DUSK_DAY_PRESETS
+
+              delegate: Rectangle {
+                id: dayPresetChip
+                required property var modelData
+                readonly property bool active: Math.round(root.duskDayDraft) === dayPresetChip.modelData
+                width: (dayPresets.width - Style.space(4) * (Model.DUSK_DAY_PRESETS.length - 1)) / Model.DUSK_DAY_PRESETS.length
+                height: Style.space(24)
+                radius: height / 2
+                color: dayPresetChip.active ? Style.selectedAccentFill : "transparent"
+                border.width: 1
+                border.color: dayPresetChip.active ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.8)
+
+                Text {
+                  anchors.centerIn: parent
+                  textFormat: Text.PlainText
+                  text: dayPresetChip.modelData >= Model.OFF_FROM ? strings.t("schedule.dusk.off") : dayPresetChip.modelData + " K"
+                  color: dayPresetChip.active ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.3)
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+
+                MouseArea {
+                  anchors.fill: parent
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.duskDayDraft = dayPresetChip.modelData
+                    root.commitDuskDay(dayPresetChip.modelData)
+                    root.markPreview("day")
+                  }
+                }
+              }
+            }
+          }
         }
 
         Column {
@@ -1497,8 +1583,8 @@ BarWidget {
           Text {
             width: parent.width
             textFormat: Text.PlainText
-            visible: root.duskTimes === null
-            text: !root.location ? strings.t("location.empty") : strings.t("location.polar")
+            visible: root.duskTimes === null && root.location !== null
+            text: strings.t("location.polar")
             color: Qt.darker(Commons.Color.popups.text, 1.5)
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
@@ -1661,6 +1747,43 @@ BarWidget {
                 onMoved: function(value) { stepColumn.draftTemperature = Math.round(value) }
                 onReleased: function(value) { root.commitStepTemperature(stepColumn.index, Math.round(value)) }
               }
+
+              Row {
+                id: stepTempPresets
+                width: parent.width
+                spacing: Style.space(4)
+
+                Repeater {
+                  model: Model.DUSK_WARMTH_PRESETS
+
+                  delegate: Rectangle {
+                    id: stepPresetChip
+                    required property var modelData
+                    readonly property bool active: Math.round(stepColumn.draftTemperature) === stepPresetChip.modelData
+                    width: (stepTempPresets.width - Style.space(4) * (Model.DUSK_WARMTH_PRESETS.length - 1)) / Model.DUSK_WARMTH_PRESETS.length
+                    height: Style.space(24)
+                    radius: height / 2
+                    color: stepPresetChip.active ? Style.selectedAccentFill : "transparent"
+                    border.width: 1
+                    border.color: stepPresetChip.active ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.8)
+
+                    Text {
+                      anchors.centerIn: parent
+                      textFormat: Text.PlainText
+                      text: stepPresetChip.modelData + " K"
+                      color: stepPresetChip.active ? Commons.Color.accent : Qt.darker(Commons.Color.popups.text, 1.3)
+                      font.family: Style.font.family
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: root.commitStepTemperature(stepColumn.index, stepPresetChip.modelData)
+                    }
+                  }
+                }
+              }
             }
 
             Column {
@@ -1719,7 +1842,7 @@ BarWidget {
         onClicked: root.addStep()
       }
 
-      // Coordinates for sunrise/sunset times. Both fields commit together.
+      // Location: look up a city/postcode via OpenStreetMap Nominatim.
       Column {
         width: parent.width
         spacing: Style.space(4)
@@ -1728,35 +1851,87 @@ BarWidget {
           width: parent.width
           spacing: Style.space(6)
 
-          Text {
-            id: locLabel
-            anchors.verticalCenter: parent.verticalCenter
-            textFormat: Text.PlainText
-            text: strings.t("location.label")
-            color: Qt.darker(Commons.Color.popups.text, 1.5)
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+          TextField {
+            id: cityField
+            width: scheduleColumn.width - lookupButton.width - Style.space(6)
+            maximumLength: 80
+            selectByMouse: true
+            placeholderText: strings.t("location.search_placeholder")
+            foreground: Commons.Color.popups.text
+            onAccepted: root.lookupCity()
           }
 
-          TextField {
-            id: latField
-            width: (scheduleColumn.width - locLabel.implicitWidth - Style.space(6) * 2) / 2
-            maximumLength: 10
-            selectByMouse: true
-            placeholderText: strings.t("location.lat_placeholder")
+          Button {
+            id: lookupButton
+            text: root.geocoding ? strings.t("location.lookup_busy") : strings.t("location.lookup")
+            bordered: true
+            enabled: !root.geocoding && String(cityField.text).trim() !== ""
             foreground: Commons.Color.popups.text
-            onEditingFinished: root.handleLocationEdited()
+            onClicked: root.lookupCity()
           }
+        }
 
-          TextField {
-            id: lonField
-            width: (scheduleColumn.width - locLabel.implicitWidth - Style.space(6) * 2) / 2
-            maximumLength: 10
-            selectByMouse: true
-            placeholderText: strings.t("location.lon_placeholder")
-            foreground: Commons.Color.popups.text
-            onEditingFinished: root.handleLocationEdited()
+        Text {
+          width: parent.width
+          textFormat: Text.PlainText
+          text: root.locationCaption
+          color: Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(2)
+          visible: root.geocodeResults.length > 0
+
+          Repeater {
+            model: root.geocodeResults
+
+            delegate: Rectangle {
+              id: geocodeRow
+              required property var modelData
+              width: parent.width
+              height: Math.max(geocodeLabel.implicitHeight + Style.space(4), Style.space(26))
+              radius: Style.space(4)
+              color: "transparent"
+              border.width: 1
+              border.color: Qt.darker(Commons.Color.popups.text, 1.8)
+
+              Text {
+                id: geocodeLabel
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Style.space(6)
+                anchors.rightMargin: Style.space(6)
+                anchors.verticalCenter: parent.verticalCenter
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+                text: geocodeRow.modelData.label
+                color: Commons.Color.popups.text
+                font.family: Style.font.family
+                font.pixelSize: Style.font.caption
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.applyGeocodeResult(geocodeRow.modelData)
+              }
+            }
           }
+        }
+
+        Text {
+          width: parent.width
+          visible: root.geocodeError !== ""
+          textFormat: Text.PlainText
+          text: root.geocodeError
+          color: Qt.darker(Commons.Color.popups.text, 1.5)
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
         }
 
         Text {
