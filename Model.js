@@ -17,7 +17,7 @@ var PRESET_DUSK = "dusk"
 var PRESET_CUSTOM = "custom"
 var DUSK_DEFAULT_PEAK = 2600
 var DUSK_DEFAULT_DIM = 80
-var DUSK_WARMTH_PRESETS = [4300, 3600, 3000, 2600]
+var DUSK_WARMTH_PRESETS = [2600, 3000, 3600, 4300]
 var DUSK_TIMES = ["sunrise", "sunset-60", "sunset", "sunset+60"]
 
 var DEFAULT_STEPS = [

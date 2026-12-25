@@ -67,7 +67,7 @@ The Schedule page edits the automatic day/night schedule:
       instead of always returning to the OS default; values below 6000 K give
       a warm daytime tint.
     - **Sunset warmth** (1500–5000 K, default 2600 K) — peak temperature at
-      sunset, with one-click preset chips **4300 / 3600 / 3000 / 2600 K**; the
+      sunset, with one-click preset chips **2600 / 3000 / 3600 / 4300 K** (increasing left to right, matching the slider); the
       start temperature is halfway between the daytime temperature and the
       peak (e.g. 4600 K for a 6500 K day and a 2600 K peak).
     - **Evening dim** (50–100 %, default 80 %) — dim level from 1 h after
