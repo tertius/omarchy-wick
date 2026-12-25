@@ -39,6 +39,7 @@ BarWidget {
   property string geocodeError: ""
   property bool previewing: false
   property string previewKind: "warmth"
+  property real previewTouchedAt: 0
   property bool previewPrevWarm: false
   property int previewPrevTemperature: 6500
   property int previewPrevDim: 100
@@ -523,8 +524,11 @@ BarWidget {
   }
 
   // Transient preview: editing a dusk control shows it on screen while
-  // dragging, then returns to the schedule a few seconds after the last
-  // change (or immediately when leaving the Schedule page / popup).
+  // dragging, then returns to the schedule three seconds after the last
+  // change (or immediately when leaving the Schedule page / popup). A
+  // repeating watchdog checks the deadline, and restore always re-applies the
+  // active scheduled step unconditionally so stale/optimistic state cannot
+  // leave the preview stuck on screen.
   function startPreview(kind) {
     if (!root.loaded || root.previewing) return
     root.previewPrevWarm = root.warm
@@ -532,8 +536,8 @@ BarWidget {
     root.previewPrevDim = Math.round(root.dimLevel)
     root.previewing = true
     root.previewKind = kind || "warmth"
+    root.previewTouchedAt = Date.now()
     root.previewState()
-    previewRestore.restart()
   }
 
   function markPreviewLive(kind) {
@@ -543,7 +547,7 @@ BarWidget {
       return
     }
     root.previewKind = kind
-    previewRestore.restart()
+    root.previewTouchedAt = Date.now()
     previewDebounce.restart()
   }
 
@@ -554,18 +558,28 @@ BarWidget {
       return
     }
     root.previewKind = kind
-    previewRestore.restart()
+    root.previewTouchedAt = Date.now()
     root.previewState()
   }
 
   function stopPreview() {
     previewDebounce.stop()
-    previewRestore.stop()
     if (!root.previewing) return
     root.previewing = false
     if (root.scheduleEnabled && root.scheduleLoaded && root.loaded && !root.migrating) {
-      root.applyDueStep()
-    } else if (root.loaded) {
+      root.cancelFade()
+      const step = Model.activeStep(root.steps, root.location, new Date())
+      if (step) {
+        const target = Math.round(step.temperature)
+        const dim = Math.round(Model.clampGamma(step.dim === undefined ? 100 : step.dim))
+        root.scheduleStartupPending = false
+        root.temperature = target >= Model.OFF_FROM ? root.maxTemperature : target
+        root.dimLevel = dim
+        root.apply(root.stateCommand(target, dim))
+        return
+      }
+    }
+    if (root.loaded) {
       const temp = root.previewPrevWarm ? root.previewPrevTemperature : root.maxTemperature
       const dim = root.previewPrevDim
       root.temperature = root.previewPrevWarm ? Math.round(temp) : root.maxTemperature
@@ -844,10 +858,13 @@ BarWidget {
   }
 
   Timer {
-    id: previewRestore
-    interval: 3000
-    repeat: false
-    onTriggered: root.stopPreview()
+    id: previewWatch
+    interval: 400
+    repeat: true
+    running: root.previewing
+    onTriggered: {
+      if (root.previewing && Date.now() - root.previewTouchedAt >= 3000) root.stopPreview()
+    }
   }
 
   // hyprsunset's scheduled profile changes are not observable from QML, so the
