@@ -75,32 +75,10 @@ The Schedule page edits the automatic day/night schedule:
     The times follow your coordinates; set coordinates for the solar steps to
     resolve.
     **Live preview**: dragging or typing Daytime, Sunset warmth, or Evening
-    dim shows that look on the display immediately; five seconds after the
-    last change it returns to the scheduled state. **Preview on screen** pins
-    the look (Sunset warmth by default) until **Stop preview**, leaving the
-    Schedule page, or closing the popup.
-  - *Custom* gives compact step rows (time, temperature, dim); tap a row to
-    expand its editor. A time is a clock time (`HH:MM`) or a solar event:
-    `sunrise`, `sunset`, or an offset in minutes such as `sunset+30` or
-    `sunrise-15` (offset clamped to ±180 minutes). **Add step** appends a new
-    step one hour after the latest one.
-- **Fade duration** — 0–60 min in 5-min steps (default **20 min**); 0 is
-  instant. At a scheduled transition the widget interpolates temperature and
-  dim from the current state to the new step over this duration (smoothstep
-  curve, sampled every 10 s). 15–30 min is a comfortable dusk fade; 5 min is
-  quick; 60 min is very gradual. A manual adjustment cancels an in-progress
-  fade and holds until the next scheduled step; startup applies the active
-  step immediately.
-- **Coordinates** — Latitude/Longitude fields (decimal degrees, WGS84) enable
-  the solar steps; today's resolved sunrise/sunset times are shown below them,
-  and each solar step shows its resolved clock time in its label.
-- The widget applies the step at or before the current time. A one-shot timer
-  is armed for the next transition, resolving tomorrow's sunrise/sunset
-  against tomorrow's date, so the schedule shifts by a minute or two each day
-  on its own — nothing needs editing, and `hyprsunset` is never restarted for
-  it.
-- Solar steps that cannot be resolved (no coordinates set, or polar day /
-  night) are skipped.
+    dim shows that look on the display immediately; three seconds after the
+    last change it returns to the scheduled state (or the previous manual
+    state when the schedule is off). Leaving the Schedule page or closing the
+    popup restores it immediately.
 
 Storage:
 
