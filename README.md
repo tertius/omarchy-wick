@@ -77,7 +77,10 @@ The Schedule page edits the automatic day/night schedule:
     places. Only the search text is sent to OpenStreetMap Nominatim, and only
     when you ask; nothing is queried in the background. Typing `lat, lon`
     (e.g. `33.52, -86.81`) sets coordinates directly without a network call.
-    The resolved sunrise/sunset times appear below the field.
+    The resolved sunrise/sunset times appear below the field. Lookup responses
+    are capped at 64 KiB in both the transfer (curl `--max-filesize` + `head -c`)
+    and the JSON parser, and the search text is passed as a positional argument
+    rather than interpolated into the shell.
     **Live preview**: dragging or typing Daytime, Sunset warmth, or Evening
     dim shows that look on the display immediately; three seconds after the
     last change it returns to the scheduled state (or the previous manual

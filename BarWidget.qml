@@ -692,13 +692,18 @@ BarWidget {
       return
     }
     root.geocoding = true
+    // The query is passed as a positional argument, never interpolated into
+    // the shell script. curl enforces a 64 KiB transfer cap and head bounds
+    // what the collector can buffer, so an oversized response cannot stall
+    // the shared shell process.
     geocodeProcess.command = [
-      "curl", "-fsSL", "--max-time", "10",
-      "-A", "Wick-Omarchy-Plugin/1.0 (https://github.com/tertius/omarchy-wick)",
-      "--get", "https://nominatim.openstreetmap.org/search",
-      "--data-urlencode", "q=" + query,
-      "--data-urlencode", "format=jsonv2",
-      "--data-urlencode", "limit=4"
+      "bash", "-lc",
+      "set -o pipefail; curl -fsSL --max-time 10 --max-filesize 65536"
+        + " -A \"Wick-Omarchy-Plugin/1.0 (https://github.com/tertius/omarchy-wick)\""
+        + " --get https://nominatim.openstreetmap.org/search"
+        + " --data-urlencode \"q=$1\" --data-urlencode format=jsonv2 --data-urlencode limit=4"
+        + " | head -c 65536",
+      "wick-geocode", query
     ]
     geocodeProcess.running = true
   }

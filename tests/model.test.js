@@ -697,3 +697,13 @@ assert.deepStrictEqual(Model.parseGeocodeResults(""), [])
 assert.deepStrictEqual(Model.DUSK_DAY_PRESETS, [4500, 5000, 5500, 6500])
 const labeled = Model.serializeSchedule(true, Model.parseSchedule("", "").steps, { latitude: 33.52, longitude: -86.81, label: "Birmingham, AL" }, "custom", 20)
 assert.strictEqual(Model.parseSchedule(labeled, "").location.label, "Birmingham, AL")
+
+// Geocoder responses are byte-capped before parsing.
+assert.deepStrictEqual(Model.parseGeocodeResults(" ".repeat(Model.MAX_GEOCODE_BYTES + 1)), [])
+assert.strictEqual(Model.exceedsByteLimit("abc", 3), false)
+assert.strictEqual(Model.exceedsByteLimit("abcd", 3), true)
+assert.strictEqual(Model.exceedsByteLimit("é", 1), true) // 2 UTF-8 bytes
+assert.strictEqual(Model.exceedsByteLimit("😀", 3), true) // 4 UTF-8 bytes
+assert.strictEqual(Model.exceedsByteLimit("😀", 4), false)
+const bigLabel = "Birmingham, ".repeat(7000)
+assert.deepStrictEqual(Model.parseGeocodeResults(JSON.stringify([{ display_name: bigLabel, lat: "33.52", lon: "-86.81" }])), [])

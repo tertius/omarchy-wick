@@ -19,6 +19,7 @@ var DUSK_DEFAULT_PEAK = 2600
 var DUSK_DEFAULT_DIM = 80
 var DUSK_WARMTH_PRESETS = [2600, 3000, 3600, 4300]
 var DUSK_DAY_PRESETS = [4500, 5000, 5500, 6500]
+var MAX_GEOCODE_BYTES = 64 * 1024
 var DUSK_TIMES = ["sunrise", "sunset-60", "sunset", "sunset+60"]
 
 var DEFAULT_STEPS = [
@@ -367,11 +368,30 @@ function parseLocation(value) {
   return location
 }
 
+function exceedsByteLimit(value, limit) {
+  var str = String(value || "")
+  var bytes = 0
+  for (var i = 0; i < str.length; i++) {
+    var code = str.charCodeAt(i)
+    if (code < 0x80) bytes += 1
+    else if (code < 0x800) bytes += 2
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4
+      i++
+    } else bytes += 3
+    if (bytes > limit) return true
+  }
+  return false
+}
+
 // Nominatim search results -> up to four valid places with a display label.
+// Bodies larger than MAX_GEOCODE_BYTES are rejected before JSON parsing.
 function parseGeocodeResults(text) {
   var results = []
+  var raw = String(text || "")
+  if (raw.length === 0 || exceedsByteLimit(raw, MAX_GEOCODE_BYTES)) return results
   try {
-    var data = JSON.parse(String(text || ""))
+    var data = JSON.parse(raw)
     if (!Array.isArray(data)) return results
     for (var i = 0; i < data.length && results.length < 4; i++) {
       var item = data[i] || {}
@@ -691,6 +711,7 @@ if (typeof module !== "undefined") {
     DUSK_DEFAULT_DIM: DUSK_DEFAULT_DIM,
     DUSK_WARMTH_PRESETS: DUSK_WARMTH_PRESETS,
     DUSK_DAY_PRESETS: DUSK_DAY_PRESETS,
+    MAX_GEOCODE_BYTES: MAX_GEOCODE_BYTES,
     DUSK_TIMES: DUSK_TIMES,
     clampTemperature: clampTemperature,
     clampGamma: clampGamma,
@@ -721,6 +742,7 @@ if (typeof module !== "undefined") {
     isIdleConf: isIdleConf,
     parseLocation: parseLocation,
     parseGeocodeResults: parseGeocodeResults,
+    exceedsByteLimit: exceedsByteLimit,
     parseSchedule: parseSchedule,
     serializeSchedule: serializeSchedule,
     sortSteps: sortSteps,
